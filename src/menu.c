@@ -5291,7 +5291,7 @@ typedef struct {
   uint8_t dq[16][32];            // Dither: cube level of each 5-bit value at each threshold
 } t_imgwork;
 #define IMG_WK        ((t_imgwork*)__OVL_IMG_WORK__)
-_Static_assert(sizeof(t_imgwork) <= 0x1600, "Picture work area too small");    // (see the linker script)
+_Static_assert(sizeof(t_imgwork) <= 0x1500, "Picture work area too small");    // (see the linker script)
 
 static void ovl_img_load(void) {
   dma_memcpy32(__OVL_IMG_START__, __OVL_IMG_LMA__, (unsigned)__OVL_IMG_SIZE__ / 4);

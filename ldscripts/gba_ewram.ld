@@ -214,11 +214,12 @@ SECTIONS
 
     __OVL_IMG_SIZE__ = __OVL_IMG_END__ - __OVL_IMG_START__;
     __OVL_IMG_LMA__ = LOADADDR(.ovlimg);
-    /* (the deepest stack while decoding is near 0x030076A0, this keeps about 1.9KB clear of it) */
+    /* (the deepest stack while decoding is near 0x030075B8, this keeps about 1.4KB clear of it;
+       the JPEG decoder takes up to about 0x1390 bytes of the work area) */
     __OVL_IMG_WORK__ = __OVL_IMG_END__;
-    __OVL_IMG_WORK_END__ = 0x03006F00;
+    __OVL_IMG_WORK_END__ = 0x03007000;
 
-    ASSERT(__OVL_IMG_WORK_END__ - __OVL_IMG_WORK__ >= 0x1600,
+    ASSERT(__OVL_IMG_WORK_END__ - __OVL_IMG_WORK__ >= 0x1500,
            "Picture viewer overlay too big (its work area would meet the stack)")
 
     /* Calculate real size of the user stack */
