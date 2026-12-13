@@ -76,6 +76,7 @@ extern uint8_t ui_anim;       // Animations (selection bar, scrolling, windows)
 extern uint8_t ui_fx;         // Dim the page behind windows, fade in/out
 extern uint8_t ui_sound;      // 0: mute, 1..3: sound sets
 extern uint8_t ui_art;        // Show the cover of the selected game next to the file lists
+extern uint8_t ui_saver;      // Screen saver: 0 off, 1 after 30 seconds, 2 after 150 seconds
 extern uint8_t ui_layout;     // Main page: 0 the classic tabs and lists, 1 the XMB (categories and lists)
 extern uint8_t font_size;      // 0: 12px font (default), 1: 10px font (applied on boot)
 extern uint8_t anim_speed;

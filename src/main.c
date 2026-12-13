@@ -216,7 +216,18 @@ static void wait_vblanks(unsigned n) {
   }
 }
 
-static void boot_logo_anim(void) {
+// Waits n V-blanks. For the screen saver (keys == 0): stops early, returning true, at a key press.
+static bool anim_wait(unsigned n, bool saver) {
+  while (n--) {
+    wait_vblanks(1);
+    if (saver && (~REG_KEYINPUT & 0x3FF))
+      return true;
+  }
+  return false;
+}
+
+// Boot logo, or (saver) one round of the screen saver: then any key ends it right away (true).
+static bool boot_logo_anim(bool saver) {
   char ver[48];
   npf_snprintf(ver, sizeof(ver), FW_VERSION_FMT, FW_VERSION_ARGS);
   const unsigned vw = font_width(ver);
@@ -227,7 +238,7 @@ static void boot_logo_anim(void) {
   if (!h || memcmp(h->magic, "LGB1", 4)) {
     // No artwork (should not happen): just the version
     draw_text_idx8_bus16(ver, &page0[(SCREEN_HEIGHT / 2 + 18) * SCREEN_WIDTH + vx], SCREEN_WIDTH, 0x5);
-    return;
+    return anim_wait(saver ? 240 : 0, saver);
   }
   const uint8_t *base = (const uint8_t*)h;
   for (unsigned i = 0; i < 8; i++)
@@ -235,7 +246,7 @@ static void boot_logo_anim(void) {
 
   // Frames are drawn on the hidden page and shown two V-blanks later (30 frames a second).
   // Page 0 is the one shown at start (and the one the boot messages are drawn on).
-  const uint16_t keys0 = ~REG_KEYINPUT & 0x3FF;
+  const uint16_t keys0 = saver ? 0 : ~REG_KEYINPUT & 0x3FF;
   bool skip = false;
   unsigned shown = 0;
   const unsigned n = h->nframes;
@@ -259,6 +270,10 @@ static void boot_logo_anim(void) {
     tflip = *tm3d;
     shown = pg;
     skip |= (~REG_KEYINPUT & 0x3FF & ~keys0) != 0;
+    if (skip && saver) {
+      *tm3c = 0;
+      return true;
+    }
   }
   *tm3c = 0;
   if (shown) {
@@ -271,19 +286,81 @@ static void boot_logo_anim(void) {
   const uint8_t *timg = &base[h->off[0]];
   const unsigned tw = SCREEN_WIDTH - 2 * timg[0];
   const unsigned lw = MAX(tw, vw), lx = (SCREEN_WIDTH - lw) / 2;
-  if (!skip)
-    wait_vblanks(8);
+  if (!skip && anim_wait(8, saver))
+    return true;
   for (unsigned s = 1; s <= 8; s++) {
     for (unsigned x = lx + lw * (s - 1) / 8; x < lx + lw * s / 8; x++) {
       spanimg_pixel(page0, x, h->line_y, 3);       // Palette entry 3 is the red
       spanimg_pixel(page0, x, h->line_y + 1, 3);
     }
-    if (!skip)
-      wait_vblanks(2);
+    if (!skip && anim_wait(2, saver))
+      return true;
   }
   draw_text_idx8_bus16(ver, &page0[h->ver_y * SCREEN_WIDTH + vx], SCREEN_WIDTH, h->grey);
-  if (!skip)
-    wait_vblanks(30);    // Half a second with the whole logo (it also stays during the SD card setup)
+  // Half a second with the whole logo (it also stays during the SD card setup), the screen saver
+  // keeps it for four seconds before the next round
+  return !skip && anim_wait(saver ? 240 : 30, saver);
+}
+
+// Screen saver: the boot animation over and over, until a key is pressed. After off_frames the
+// console goes to sleep (BIOS Stop: CPU, screen and sound off) and any key wakes it up.
+// The key that ends it is not seen by the menu. The menu sets up its video mode again afterwards.
+#define REG_KEYCNT_W   (*((volatile uint16_t *) 0x04000132))
+
+static void screen_sleep(void) {
+  const uint16_t dispcnt = REG_DISPCNT, ie = REG_IE, ime = REG_IME, keycnt = REG_KEYCNT_W;
+  REG_IME = 0;
+  REG_DISPCNT = dispcnt | 0x80;                  // Forced blank before stopping
+  REG_KEYCNT_W = 0x4000 | 0x3FF;                 // Keypad IRQ when any key is pressed
+  REG_IE = 0x1000;
+  REG_IF = 0x1000;
+  __asm__ volatile ("swi 0x03" ::: "r0", "r1", "r2", "r3", "memory");     // BIOS Stop
+  REG_IF = 0x1000;
+  REG_KEYCNT_W = keycnt;
+  REG_IE = ie;
+  REG_DISPCNT = dispcnt;
+  REG_IME = ime;
+}
+
+void screensaver_run(unsigned off_frames) {
+  uint16_t pal[8];
+  for (unsigned i = 0; i < 8; i++)
+    pal[i] = MEM_PALETTE[i];
+  REG_DISPCNT = 0x80;
+  REG_BLDCNT = 0;
+  REG_BGxCNT(2) = 0;
+  REG_BG2PA = 0x100;
+  REG_BG2PB = 0;
+  REG_BG2PC = 0;
+  REG_BG2PD = 0x100;
+  REG_BG2X = 0;
+  REG_BG2Y = 0;
+
+  // (the frames are in the SDRAM assets: the SD interface is off meanwhile, see main_gba)
+  set_supercard_mode(MAPPED_SDRAM, true, false);
+  const unsigned t0 = frame_count;
+  while (1) {
+    wait_vblanks(1);
+    REG_DISPCNT = 0x80;
+    dma_memset16(MEM_VRAM, 0, 2 * 0xA000 / 2);   // Both mode 4 pages, background colour
+    MEM_PALETTE[0] = 0;
+    REG_DISPCNT = 0x0404;                         // Mode 4, BG2, page 0
+    if (boot_logo_anim(true))
+      break;
+    if (frame_count - t0 >= off_frames) {
+      screen_sleep();
+      break;
+    }
+  }
+  set_supercard_mode(MAPPED_SDRAM, true, true);
+
+  // Back to the menu once the keys are released, without the press
+  REG_DISPCNT = 0x80;
+  while (~REG_KEYINPUT & 0x3FF)
+    wait_vblanks(1);
+  take_key_edges();
+  for (unsigned i = 0; i < 8; i++)
+    MEM_PALETTE[i] = pal[i];
 }
 
 static int main_gba() {
@@ -308,7 +385,7 @@ static int main_gba() {
   // The logo animation (its frames are in the SDRAM assets). The SD interface must be off while
   // reading them: with it on, the upper 16MiB (where the assets live) reads back its registers.
   set_supercard_mode(MAPPED_SDRAM, true, false);
-  boot_logo_anim();
+  boot_logo_anim(false);
   set_supercard_mode(MAPPED_SDRAM, true, true);
   use_defaults |= defaults_key_held();
 
@@ -357,11 +434,25 @@ static int main_gba() {
   // An idle menu costs nothing (and the screen simply keeps showing the last frame).
   bool redraw = false;
   unsigned prev_frame = frame_count;
+  unsigned idle_since = frame_count;    // Last frame with a key down (for the screen saver)
   while (1) {
     uint16_t mkeys = get_keypress();
     if (mkeys) {
       menu_keypress(mkeys);
       redraw = true;
+    }
+
+    if (mkeys || (~REG_KEYINPUT & 0x3FF))
+      idle_since = frame_count;
+    else {
+      const unsigned sf = menu_saver_frames();
+      if (sf && frame_count - idle_since >= sf) {
+        menu_saver_begin();
+        screensaver_run(SAVER_SLEEP_FRAMES);
+        menu_saver_end();
+        idle_since = prev_frame = frame_count;
+        redraw = true;
+      }
     }
 
     if (menu_background())

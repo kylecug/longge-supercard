@@ -371,6 +371,7 @@ enum {
   SettUiAnim,
   SettUiFx,
   SettUiSound,
+  SettUiSaver,
   SettUiArt,
   SettUiLayout,
   SettSave,
@@ -3327,13 +3328,13 @@ void render_rtcpop(volatile uint8_t *frame) {
 }
 
 // Settings of each group, in order (the save button is always the last row of every group).
-#define SET_ROWS_MAX 11       // Rows of the longest group (with the save button)
+#define SET_ROWS_MAX 12       // Rows of the longest group (with the save button)
 static const uint8_t set_groups[SetGrpCNT][SET_ROWS_MAX] = {
   { SettUiTheme, SettUiLang,
     #ifdef BUNDLE_FONT10
     SettUiFont,
     #endif
-    SettUiLayout, SettUiAnim, SettUiFx, SettUiSound, SettUiArt, SettUiASpd, SettUiHid, 0xFF },
+    SettUiLayout, SettUiAnim, SettUiFx, SettUiSound, SettUiSaver, SettUiArt, SettUiASpd, SettUiHid, 0xFF },
   { SettHotkey, SettBootType, SettFastSD,
     #ifdef SUPPORT_NORGAMES
     SettVerifyNOR,
@@ -3514,6 +3515,11 @@ static int settings_row(unsigned idx, const char **label, const char **value, ch
     npf_snprintf(vb, vbsz, "< %s >", msgs[lang_id][MSG_SND_0 + ui_sound]);
     *value = vb;
     break;
+  case SettUiSaver:
+    *label = msgs[lang_id][MSG_UIS_SAVER];
+    npf_snprintf(vb, vbsz, "< %s >", msgs[lang_id][MSG_SAVER_0 + ui_saver]);
+    *value = vb;
+    break;
   case SettUiLayout:
     *label = msgs[lang_id][MSG_UIS_LAYOUT];
     npf_snprintf(vb, vbsz, "< %s >", msgs[lang_id][MSG_LAYOUT_0 + ui_layout]);
@@ -3554,6 +3560,7 @@ static const char *settings_help(char *tmp, unsigned tmpsz) {
                       sel == DefsLoadPol  ? MSG_DEF_LOADP_I0 + (autoload_default ^ 1) :
                       sel == DefsSavePol  ? MSG_DEF_SAVEP_I0 + (autosave_default ^ 1) :
                       sel == DefsPrefDS   ? MSG_LOADER_PREFDSI :
+                      sel == SettUiSaver  ? MSG_SAVER_I :
                       #ifdef BUNDLE_FONT10
                       sel == SettUiFont   ? MSG_UIS_FONTI :
                       #endif
@@ -6012,6 +6019,29 @@ static void video_bitmap(void) {
   dma_memset16(MEM_OAM, 0, 256);
 }
 
+// Screen saver (main.c runs it): not over the text reader and the picture viewer, where the screen
+// is being looked at without pressing keys.
+unsigned menu_saver_frames(void) {
+  static const uint16_t secs[3] = { 0, 30, 150 };
+  if (ui_saver >= 3 || spop.pop_num == POPUP_TEXT || spop.pop_num == POPUP_IMAGE)
+    return 0;
+  return secs[ui_saver] * 60U;
+}
+
+void menu_saver_begin(void) {
+  if (snd_on)
+    ui_sound_stop();
+}
+
+void menu_saver_end(void) {
+  // The animation used both mode 4 pages (and the palette's first entries, main.c restores them)
+  if (tilemode)
+    video_tiles();
+  else
+    video_bitmap();
+  tl_pal_sync();
+}
+
 static void tile_commit(void) {
   tl_commit(list_sp, list_vy0, list_on ? list_vy1 : -1);
 }
@@ -7579,6 +7609,8 @@ SIZE_OPT static void keypress_menu_settings(unsigned newkeys) {
       lang_id = (lang_id + LANG_COUNT - 1) % LANG_COUNT;
     else if (smenu.set.selector == SettUiSound)
       ui_sound = (ui_sound + 3) % 4;
+    else if (smenu.set.selector == SettUiSaver)
+      ui_saver = (ui_saver + 2) % 3;
   }
   if (newkeys & KEY_BUTTRIGHT) {
     if (smenu.set.selector == SettUiTheme)
@@ -7589,6 +7621,8 @@ SIZE_OPT static void keypress_menu_settings(unsigned newkeys) {
       lang_id = (lang_id + 1) % LANG_COUNT;
     else if (smenu.set.selector == SettUiSound)
       ui_sound = (ui_sound + 1) % 4;
+    else if (smenu.set.selector == SettUiSaver)
+      ui_saver = (ui_saver + 1) % 3;
   }
   if (newkeys & (KEY_BUTTLEFT | KEY_BUTTRIGHT)) {
     if (smenu.set.selector == SettUiHid) {

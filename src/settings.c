@@ -103,6 +103,7 @@ uint8_t ui_fx = 1;
 uint8_t ui_sound = 0;
 uint8_t ui_art = 1;
 uint8_t ui_layout = 0;
+uint8_t ui_saver = 0;
 uint8_t anim_speed = animspd_cnt / 2;
 
 // Default settings
@@ -154,9 +155,10 @@ bool save_ui_settings() {
     "ui_fx=%u\n"
     "ui_sound=%u\n"
     "ui_art=%u\n"
-    "ui_layout=%u\n",
+    "ui_layout=%u\n"
+    "ui_saver=%u\n",
     menu_theme, (lc & 0xFF), (lc >> 8), anim_speed, hide_hidden, font_size,
-    ui_anim, ui_fx, ui_sound, ui_art, ui_layout);
+    ui_anim, ui_fx, ui_sound, ui_art, ui_layout, ui_saver);
 
   UINT wrbytes;
   FRESULT res = f_write(&fd, buf, strlen(buf), &wrbytes);
@@ -274,6 +276,7 @@ static void parse_ui_settings(void *usr, const char *var, const char *value) {
       { "ui_sound",    &ui_sound,    4 },
       { "ui_art",      &ui_art,      2 },
       { "ui_layout",   &ui_layout,   2 },
+      { "ui_saver",    &ui_saver,    3 },
     };
     unsigned valu = parseuint(value);
     for (unsigned i = 0; i < sizeof(uintset)/sizeof(uintset[0]); i++)
