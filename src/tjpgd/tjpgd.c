@@ -25,10 +25,11 @@
 /----------------------------------------------------------------------------*/
 
 #include "tjpgd.h"
+#include "compiler.h"     /* (the hot parts run from IWRAM: the picture viewer overlay) */
 
 
 #if JD_FASTDECODE == 2
-    #define HUFF_BIT    10  /* Bit length to apply fast huffman decode */
+    #define HUFF_BIT    8   /* Bit length to apply fast huffman decode (superfw: 8, the tables fit the IWRAM work area) */
     #define HUFF_LEN    (1 << HUFF_BIT)
     #define HUFF_MASK   (HUFF_LEN - 1)
 #endif
@@ -38,7 +39,7 @@
 /* Zigzag-order to raster-order conversion table */
 /*-----------------------------------------------*/
 
-static const uint8_t Zig[64] = {    /* Zigzag-order to raster-order conversion table */
+static const uint8_t Zig[64] OVL_IMG_RODATA = {    /* Zigzag-order to raster-order conversion table */
     0,  1,  8, 16,  9,  2,  3, 10, 17, 24, 32, 25, 18, 11,  4,  5,
     12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13,  6,  7, 14, 21, 28,
     35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
@@ -73,7 +74,7 @@ static const uint16_t Ipsf[64] = {  /* See also aa_idct.png */
 
 #define BYTECLIP(v) Clip8[(unsigned int)(v) & 0x3FF]
 
-static const uint8_t Clip8[1024] = {
+static const uint8_t Clip8[1024] OVL_IMG_RODATA = {
     /* 0..255 */
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
     32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
@@ -282,7 +283,7 @@ static JRESULT create_huffman_tbl(  /* 0:OK, !0:Failed */
 /* Extract a huffman decoded data from input stream                      */
 /*-----------------------------------------------------------------------*/
 
-static int huffext(     /* >=0: decoded data, <0: error code */
+__attribute__((unused)) static int huffext(     /* >=0: decoded data, <0: error code */
     JDEC * jd,          /* Pointer to the decompressor object */
     unsigned int id,    /* Table ID (0:Y, 1:C) */
     unsigned int cls    /* Table class (0:DC, 1:AC) */
@@ -435,7 +436,7 @@ static int huffext(     /* >=0: decoded data, <0: error code */
 /* Extract N bits from input stream                                      */
 /*-----------------------------------------------------------------------*/
 
-static int bitext(  /* >=0: extracted data, <0: error code */
+__attribute__((unused)) static int bitext(  /* >=0: extracted data, <0: error code */
     JDEC * jd,          /* Pointer to the decompressor object */
     unsigned int nbit   /* Number of bits to extract (1 to 16) */
 )
@@ -607,9 +608,11 @@ JRESULT jd_restart(
 /* Apply Inverse-DCT in Arai Algorithm (see also aa_idct.png)            */
 /*-----------------------------------------------------------------------*/
 
-static void block_idct(
+OVL_IMG_CODE static void block_idct(
     int32_t * src,  /* Input block data (de-quantized and pre-scaled for Arai Algorithm) */
-    jd_yuv_t * dst  /* Pointer to the destination to store the block as byte array */
+    jd_yuv_t * dst, /* Pointer to the destination to store the block as byte array */
+    unsigned int colmask,   /* (superfw) Columns with an element below the first row */
+    unsigned int acols      /* (superfw) Any element right of the first column */
 )
 {
     const int32_t M13 = (int32_t)(1.41421 * 4096), M2 = (int32_t)(1.08239 * 4096), M4 = (int32_t)(2.61313 * 4096),
@@ -618,8 +621,15 @@ static void block_idct(
     int32_t t10, t11, t12, t13;
     int i;
 
-    /* Process columns */
+    /* Process columns (superfw: one with nothing below its first element is that element) */
     for(i = 0; i < 8; i++) {
+        if(!(colmask & (1u << i))) {
+            v0 = src[0];
+            src[8 * 1] = v0; src[8 * 2] = v0; src[8 * 3] = v0; src[8 * 4] = v0;
+            src[8 * 5] = v0; src[8 * 6] = v0; src[8 * 7] = v0;
+            src++;
+            continue;
+        }
         v0 = src[8 * 0];    /* Get even elements */
         v1 = src[8 * 2];
         v2 = src[8 * 4];
@@ -664,8 +674,15 @@ static void block_idct(
         src++;  /* Next column */
     }
 
-    /* Process rows */
+    /* Process rows (superfw: when only the first column has elements, each row is flat) */
     src -= 8;
+    if(!acols) {
+        for(i = 0; i < 8; i++, src += 8, dst += 8) {
+            const jd_yuv_t v = (jd_yuv_t)((src[0] + (128L << 8)) >> 8);
+            dst[0] = v; dst[1] = v; dst[2] = v; dst[3] = v; dst[4] = v; dst[5] = v; dst[6] = v; dst[7] = v;
+        }
+        return;
+    }
     for(i = 0; i < 8; i++) {
         v0 = src[0] + (128L << 8);  /* Get even elements (remove DC offset (-128) here) */
         v1 = src[2];
@@ -732,87 +749,183 @@ static void block_idct(
 /* Load all blocks in an MCU into working buffer                         */
 /*-----------------------------------------------------------------------*/
 
-JRESULT jd_mcu_load(
+/* (superfw) The bit reader of jd_mcu_load: the working register and its bit count are kept in
+   registers for the whole MCU, and filled a byte at a time to more than 24 bits. A marker (or the
+   end of the data) gives 1s from then on, like huffext/bitext did. */
+#define JNEXT(dst) do {                                                             \
+        if(!dc) {                                                                   \
+            dp = jd->inbuf;                                                         \
+            dc = jd->infunc(jd, dp, JD_SZBUF);                                      \
+        }                                                                           \
+        if(!dc) { mk = 0xD9; dst = 0xFF; }          /* (no more data: as if it ended) */ \
+        else { dst = *dp++; dc--; }                                                 \
+    } while(0)
+
+OVL_IMG_CODE NOINLINE static uint64_t jfill(JDEC * jd, uint32_t w, unsigned int wbit)
+{
+    uint8_t * dp = jd->dptr;
+    size_t dc = jd->dctr;
+    unsigned int mk = jd->marker;
+    while(wbit <= 24) {
+        unsigned int b = 0xFF;
+        if(!mk) {
+            JNEXT(b);
+            if(b == 0xFF && !mk) {              /* 0xFF 0x00: a 0xFF, else a marker */
+                unsigned int t;
+                JNEXT(t);
+                if(t) mk = t;
+            }
+        }
+        w = w << 8 | b;
+        wbit += 8;
+    }
+    jd->dptr = dp;
+    jd->dctr = dc;
+    jd->marker = mk;
+    return (uint64_t)wbit << 32 | w;
+}
+
+#define JFILL() do {                                                                \
+        if(wbit <= 24) {                                                            \
+            const uint64_t r_ = jfill(jd, w, wbit);                                 \
+            w = (uint32_t)r_;                                                       \
+            wbit = (unsigned int)(r_ >> 32);                                        \
+        }                                                                           \
+    } while(0)
+/* A huffman code (the register has more than 16 bits): the short ones from the table */
+#define JHUFF(sym, lut, nolut, cls, shl) do {                                       \
+        unsigned int v_ = lut[(w >> (wbit - HUFF_BIT)) & HUFF_MASK];                \
+        if(v_ != nolut) {                                                           \
+            wbit -= v_ >> shl;                                                      \
+            sym = v_ & ((1u << shl) - 1);                                           \
+        }                                                                           \
+        else {                                                                      \
+            int r_ = huff_long(jd, id, cls, w, wbit);                               \
+            if(r_ < 0) return JDR_FMT1;                                             \
+            wbit -= r_ >> 8;                                                        \
+            sym = r_ & 0xFF;                                                        \
+        }                                                                           \
+    } while(0)
+/* bc (1..16) data bits as a signed value */
+#define JBITS(e, bc) do {                                                           \
+        JFILL();                                                                    \
+        e = (int)((w >> (wbit - bc)) & ((1u << bc) - 1));                           \
+        wbit -= bc;                                                                 \
+        if(!(e >> (bc - 1))) e -= (1 << bc) - 1;                                    \
+    } while(0)
+
+/* The codes longer than HUFF_BIT: (length << 8 | data), or -1 */
+OVL_IMG_CODE NOINLINE static int huff_long(JDEC * jd, unsigned int id, unsigned int cls, uint32_t w, unsigned int wbit)
+{
+    const uint8_t * hb = jd->huffbits[id][cls] + HUFF_BIT;
+    const uint16_t * hc = jd->huffcode[id][cls] + jd->longofs[id][cls];
+    const uint8_t * hd = jd->huffdata[id][cls] + jd->longofs[id][cls];
+    for(unsigned int bl = HUFF_BIT + 1; bl <= 16; bl++) {
+        unsigned int nc = *hb++;
+        if(nc) {
+            const unsigned int d = (w >> (wbit - bl)) & ((1u << bl) - 1);
+            do {
+                if(d == *hc++) return (int)(bl << 8 | *hd);
+                hd++;
+            } while(--nc);
+        }
+    }
+    return -1;
+}
+
+OVL_IMG_CODE __attribute__((optimize("no-tree-loop-distribute-patterns"))) JRESULT jd_mcu_load(
     JDEC * jd       /* Pointer to the decompressor object */
 )
 {
     int32_t * tmp = (int32_t *)jd->workbuf; /* Block working buffer for de-quantize and IDCT */
     int d, e;
-    unsigned int blk, nby, i, bc, z, id, cmp;
+    unsigned int blk, nby, i, bc, z, id, cmp, sym;
     jd_yuv_t * bp;
     const int32_t * dqf;
+    uint32_t w = jd->wreg;
+    unsigned int wbit = jd->dbit;
+    const int dconly = JD_USE_SCALE && jd->scale == 3;  /* (1/8: only the DC elements are used) */
 
 
     nby = jd->msx * jd->msy;    /* Number of Y blocks (1, 2 or 4) */
     bp = jd->mcubuf;            /* Pointer to the first block of MCU */
 
-    for(blk = 0; blk < nby + 2; blk++) {    /* Get nby Y blocks and two C blocks */
+    for(blk = 0; blk < nby + 2; blk++, bp += 64) {    /* Get nby Y blocks and two C blocks */
         cmp = (blk < nby) ? 0 : blk - nby + 1;  /* Component number 0:Y, 1:Cb, 2:Cr */
 
         if(cmp && jd->ncomp != 3) {         /* Clear C blocks if not exist (monochrome image) */
             for(i = 0; i < 64; bp[i++] = 128) ;
-
+            continue;
         }
-        else {                              /* Load Y/C blocks from input stream */
-            id = cmp ? 1 : 0;                       /* Huffman table ID of this component */
+        id = cmp ? 1 : 0;                       /* Huffman table ID of this component */
+        const uint8_t * ldc = jd->hufflut_dc[id];
+        const uint16_t * lac = jd->hufflut_ac[id];
 
-            /* Extract a DC element from input stream */
-            d = huffext(jd, id, 0);                 /* Extract a huffman coded data (bit length) */
-            if(d < 0) return (JRESULT)(0 - d);      /* Err: invalid code or input */
-            bc = (unsigned int)d;
-            d = jd->dcv[cmp];                       /* DC value of previous block */
-            if(bc) {                                /* If there is any difference from previous block */
-                e = bitext(jd, bc);                 /* Extract data bits */
-                if(e < 0) return (JRESULT)(0 - e);  /* Err: input */
-                bc = 1 << (bc - 1);                 /* MSB position */
-                if(!(e & bc)) e -= (bc << 1) - 1;   /* Restore negative value if needed */
-                d += e;                             /* Get current value */
-                jd->dcv[cmp] = (int16_t)d;          /* Save current DC value for next block */
-            }
-            dqf = jd->qttbl[jd->qtid[cmp]];         /* De-quantizer table ID for this component */
-            tmp[0] = d * dqf[0] >> 8;               /* De-quantize, apply scale factor of Arai algorithm and descale 8 bits */
+        /* DC element: the difference from the previous block */
+        JFILL();
+        JHUFF(bc, ldc, 0xFF, 0, 4);
+        d = jd->dcv[cmp];
+        if(bc) {
+            JBITS(e, bc);
+            d += e;
+            jd->dcv[cmp] = (int16_t)d;
+        }
+        dqf = jd->qttbl[jd->qtid[cmp]];         /* De-quantizer table ID for this component */
 
-            /* Extract following 63 AC elements from input stream */
-            memset(&tmp[1], 0, 63 * sizeof(int32_t));   /* Initialize all AC elements */
-            z = 1;      /* Top of the AC elements (in zigzag-order) */
+        if(dconly) {                            /* AC elements skipped, the block is its DC value */
+            z = 1;
             do {
-                d = huffext(jd, id, 1);             /* Extract a huffman coded value (zero runs and bit length) */
-                if(d == 0) break;                   /* EOB? */
-                if(d < 0) return (JRESULT)(0 - d);  /* Err: invalid code or input error */
-                bc = (unsigned int)d;
-                z += bc >> 4;                       /* Skip leading zero run */
-                if(z >= 64) return JDR_FMT1;        /* Too long zero run */
-                if(bc &= 0x0F) {                    /* Bit length? */
-                    d = bitext(jd, bc);             /* Extract data bits */
-                    if(d < 0) return (JRESULT)(0 - d);  /* Err: input device */
-                    bc = 1 << (bc - 1);             /* MSB position */
-                    if(!(d & bc)) d -= (bc << 1) - 1;   /* Restore negative value if needed */
-                    i = Zig[z];                     /* Get raster-order index */
-                    tmp[i] = d * dqf[i] >> 8;       /* De-quantize, apply scale factor of Arai algorithm and descale 8 bits */
+                JFILL();
+                JHUFF(sym, lac, 0xFFFF, 1, 8);
+                if(!sym) break;                 /* EOB */
+                z += sym >> 4;
+                if(z >= 64) return JDR_FMT1;
+                if(sym & 0x0F) {
+                    JFILL();
+                    wbit -= sym & 0x0F;
                 }
-            } while(++z < 64);      /* Next AC element */
-
-            if(JD_FORMAT != 2 || !cmp) {    /* C components may not be processed if in grayscale output */
-                if(z == 1 || (JD_USE_SCALE &&
-                              jd->scale ==
-                              3)) {    /* If no AC element or scale ratio is 1/8, IDCT can be omitted and the block is filled with DC value */
-                    d = (jd_yuv_t)((*tmp / 256) + 128);
-                    if(JD_FASTDECODE >= 1) {
-                        for(i = 0; i < 64; bp[i++] = d) ;
-                    }
-                    else {
-                        memset(bp, d, 64);
-                    }
-                }
-                else {
-                    block_idct(tmp, bp);    /* Apply IDCT and store the block to the MCU buffer */
-                }
+            } while(++z < 64);
+            const jd_yuv_t v = (jd_yuv_t)(((d * dqf[0] >> 8) / 256) + 128);
+            for(i = 0; i < 64; i += 4) {
+                bp[i] = v; bp[i + 1] = v; bp[i + 2] = v; bp[i + 3] = v;
             }
+            continue;
         }
 
-        bp += 64;               /* Next block */
+        for(i = 0; i < 64; i += 4) {            /* Initialize all elements */
+            tmp[i] = 0; tmp[i + 1] = 0; tmp[i + 2] = 0; tmp[i + 3] = 0;
+        }
+        tmp[0] = d * dqf[0] >> 8;               /* De-quantize, apply scale factor of Arai algorithm and descale 8 bits */
+        unsigned int colmask = 0, acols = 0;    /* (what the IDCT can skip) */
+
+        /* Following 63 AC elements */
+        z = 1;      /* Top of the AC elements (in zigzag-order) */
+        do {
+            JFILL();
+            JHUFF(sym, lac, 0xFFFF, 1, 8);      /* Zero run and bit length */
+            if(!sym) break;                     /* EOB */
+            z += sym >> 4;                      /* Skip leading zero run */
+            if(z >= 64) return JDR_FMT1;        /* Too long zero run */
+            if((bc = sym & 0x0F)) {
+                JBITS(e, bc);
+                i = Zig[z];                     /* Get raster-order index */
+                tmp[i] = e * dqf[i] >> 8;       /* De-quantize, apply scale factor of Arai algorithm and descale 8 bits */
+                if(i >= 8) colmask |= 1u << (i & 7);
+                acols |= i & 7;
+            }
+        } while(++z < 64);      /* Next AC element */
+
+        if(z == 1) {    /* No AC element: the block is its DC value */
+            d = (jd_yuv_t)((*tmp / 256) + 128);
+            for(i = 0; i < 64; bp[i++] = d) ;
+        }
+        else {
+            block_idct(tmp, bp, colmask, acols);    /* Apply IDCT and store the block to the MCU buffer */
+        }
     }
 
+    jd->wreg = w;
+    jd->dbit = wbit;
     return JDR_OK;  /* All blocks have been loaded successfully */
 }
 
@@ -823,18 +936,15 @@ JRESULT jd_mcu_load(
 /* Output an MCU: Convert YCrCb to RGB and output it in RGB form         */
 /*-----------------------------------------------------------------------*/
 
-JRESULT jd_mcu_output(
+OVL_IMG_CODE JRESULT jd_mcu_output(
     JDEC * jd,          /* Pointer to the decompressor object */
     int (*outfunc)(JDEC *, void *, JRECT *), /* RGB output function */
     unsigned int x,     /* MCU location in the image */
     unsigned int y      /* MCU location in the image */
 )
 {
-    const int CVACC = (sizeof(int) > 2) ? 1024 : 128;   /* Adaptive accuracy for both 16-/32-bit systems */
     unsigned int ix, iy, mx, my, rx, ry;
     int yy, cb, cr;
-    jd_yuv_t * py;
-    uint8_t * pix;
     JRECT rect;
 
 
@@ -856,33 +966,59 @@ JRESULT jd_mcu_output(
     rect.bottom = y + ry - 1;
 
 
-    /* (superfw) Build the RGB MCU. The color offsets are worked out once per chroma sample, and
-       when shrinking each output pixel is the average of its square, converted once (this build
-       of TJpgDec had lost the shrinking step: the pixels came out of the wrong places) */
-    if(JD_FORMAT != 2) {
+    /* (superfw) Build the MCU straight as BGR555 pixels (what the picture viewer keeps). The
+       color offsets are worked out once per chroma sample, and when shrinking each output pixel
+       is the average of its square, converted once (this build of TJpgDec had lost the
+       shrinking step: the pixels came out of the wrong places). Shrinking 4:2:0 by 2 (the usual
+       photo in original size) has its own short path. */
+#define PX555(yy, ob, og, orr) (uint16_t)((BYTECLIP((yy) + (orr)) >> 3) | (BYTECLIP((yy) - (og)) >> 3) << 5 | (BYTECLIP((yy) + (ob)) >> 3) << 10)
+#define CV_B(cb)      ((1814 * (cb)) >> 10)                 /* (1.772, 0.344, 0.714, 1.402 x 1024) */
+#define CV_G(cb, cr)  ((352 * (cb) + 731 * (cr)) >> 10)
+#define CV_R(cr)      ((1435 * (cr)) >> 10)
+    {
         const unsigned int nby = (mx >> 3) * (my >> 3), sc = JD_USE_SCALE ? jd->scale : 0;
         const unsigned int hx = mx >> 3, hy = my >> 3;              /* Luma pixels per chroma sample */
         const jd_yuv_t * yb = jd->mcubuf, * cbb = yb + nby * 64;
-        pix = (uint8_t *)jd->workbuf;
+        uint16_t * o16 = (uint16_t *)jd->workbuf;
         if(!sc) {
             for(unsigned int cy = 0; cy < 8; cy++) {
                 for(unsigned int cx = 0; cx < 8; cx++) {
                     cb = cbb[cy * 8 + cx] - 128;
                     cr = cbb[64 + cy * 8 + cx] - 128;
-                    const int ob = ((int)(1.772 * CVACC) * cb) / CVACC;
-                    const int og = ((int)(0.344 * CVACC) * cb + (int)(0.714 * CVACC) * cr) / CVACC;
-                    const int orr = ((int)(1.402 * CVACC) * cr) / CVACC;
+                    const int ob = CV_B(cb), og = CV_G(cb, cr), orr = CV_R(cr);
                     for(iy = cy * hy; iy < cy * hy + hy; iy++) {
-                        uint8_t * o = pix + (iy * mx + cx * hx) * 3;
-                        py = (jd_yuv_t *)yb + ((iy >> 3) * hx) * 64 + (iy & 7) * 8;
+                        uint16_t * o = o16 + iy * mx + cx * hx;
+                        const jd_yuv_t * pl = yb + ((iy >> 3) * hx) * 64 + (iy & 7) * 8;
                         for(ix = cx * hx; ix < cx * hx + hx; ix++) {
-                            yy = py[(ix >> 3) * 64 + (ix & 7)];
-                            *o++ = BYTECLIP(yy + ob);
-                            *o++ = BYTECLIP(yy - og);
-                            *o++ = BYTECLIP(yy + orr);
+                            yy = pl[(ix >> 3) * 64 + (ix & 7)];
+                            *o++ = PX555(yy, ob, og, orr);
                         }
                     }
                 }
+            }
+        }
+        else if(sc == 1 && mx == 16 && my == 16) {
+            /* 4:2:0 halved: each output pixel is 2x2 luma pixels of one block and one chroma sample */
+            for(unsigned int oy = 0; oy < 8; oy++) {
+                const jd_yuv_t * l0 = yb + (oy >> 2) * 128 + ((oy * 2) & 7) * 8;
+                const jd_yuv_t * pc = cbb + oy * 8;
+                for(unsigned int ox = 0; ox < 8; ox++) {
+                    const jd_yuv_t * p = l0 + (ox >> 2) * 64 + ((ox * 2) & 7);
+                    yy = (p[0] + p[1] + p[8] + p[9] + 2) >> 2;
+                    cb = pc[ox] - 128;
+                    cr = pc[64 + ox] - 128;
+                    *o16++ = PX555(yy, CV_B(cb), CV_G(cb, cr), CV_R(cr));
+                }
+            }
+        }
+        else if(sc == 3) {
+            /* 1/8: a pixel for each luma block (all its values are its DC, as are the chroma blocks') */
+            cb = cbb[0] - 128;
+            cr = cbb[64] - 128;
+            const int ob = CV_B(cb), og = CV_G(cb, cr), orr = CV_R(cr);
+            for(unsigned int k = 0; k < nby; k++) {
+                yy = yb[k * 64];
+                *o16++ = PX555(yy, ob, og, orr);
             }
         }
         else {
@@ -893,9 +1029,9 @@ JRESULT jd_mcu_output(
                 for(unsigned int ox = 0; ox < ow; ox++) {
                     int ys = 0, cbs = 0, crs = 0;
                     for(iy = oy * w; iy < oy * w + w; iy++) {
-                        py = (jd_yuv_t *)yb + ((iy >> 3) * hx) * 64 + (iy & 7) * 8;
+                        const jd_yuv_t * pl = yb + ((iy >> 3) * hx) * 64 + (iy & 7) * 8;
                         for(ix = ox * w; ix < ox * w + w; ix++)
-                            ys += py[(ix >> 3) * 64 + (ix & 7)];
+                            ys += pl[(ix >> 3) * 64 + (ix & 7)];
                     }
                     const unsigned int cx0 = (ox * w * 8) >> (mx >> 4 ? 4 : 3), cy0 = (oy * w * 8) >> (my >> 4 ? 4 : 3);
                     for(unsigned int cy = cy0; cy < cy0 + ch; cy++) {
@@ -907,9 +1043,7 @@ JRESULT jd_mcu_output(
                     yy = ys >> (sc * 2);
                     cb = (cbs >> csh) - 128;
                     cr = (crs >> csh) - 128;
-                    *pix++ = /*B*/ BYTECLIP(yy + ((int)(1.772 * CVACC) * cb) / CVACC);
-                    *pix++ = /*G*/ BYTECLIP(yy - ((int)(0.344 * CVACC) * cb + (int)(0.714 * CVACC) * cr) / CVACC);
-                    *pix++ = /*R*/ BYTECLIP(yy + ((int)(1.402 * CVACC) * cr) / CVACC);
+                    *o16++ = PX555(yy, CV_B(cb), CV_G(cb, cr), CV_R(cr));
                 }
             }
         }
@@ -918,34 +1052,10 @@ JRESULT jd_mcu_output(
     /* Squeeze up pixel table if a part of MCU is to be truncated */
     mx >>= jd->scale;
     if(rx < mx) {   /* Is the MCU spans right edge? */
-        uint8_t * s, * d;
-        unsigned int xi, yi;
-
-        s = d = (uint8_t *)jd->workbuf;
-        for(yi = 0; yi < ry; yi++) {
-            for(xi = 0; xi < rx; xi++) {   /* Copy effective pixels */
-                *d++ = *s++;
-                if(JD_FORMAT != 2) {
-                    *d++ = *s++;
-                    *d++ = *s++;
-                }
-            }
-            s += (mx - rx) * (JD_FORMAT != 2 ? 3 : 1);  /* Skip truncated pixels */
-        }
-    }
-
-    /* Convert RGB888 to RGB565 if needed */
-    if(JD_FORMAT == 1) {
-        uint8_t * s = (uint8_t *)jd->workbuf;
-        uint16_t w, * d = (uint16_t *)s;
-        unsigned int n = rx * ry;
-
-        do {
-            w = (*s++ & 0xF8) << 8;     /* RRRRR----------- */
-            w |= (*s++ & 0xFC) << 3;    /* -----GGGGGG----- */
-            w |= *s++ >> 3;             /* -----------BBBBB */
-            *d++ = w;
-        } while(--n);
+        uint16_t * s16 = (uint16_t *)jd->workbuf, * d16 = s16;
+        for(unsigned int yi = 0; yi < ry; yi++, s16 += mx - rx)
+            for(unsigned int xi = 0; xi < rx; xi++)
+                *d16++ = *s16++;
     }
 
     /* Output the rectangular */
@@ -1124,7 +1234,7 @@ JRESULT jd_prepare(
 /* Start to decompress the JPEG picture                                  */
 /*-----------------------------------------------------------------------*/
 
-JRESULT jd_decomp(
+OVL_IMG_CODE NOINLINE JRESULT jd_decomp(
     JDEC * jd,                              /* Initialized decompression object */
     int (*outfunc)(JDEC *, void *, JRECT *), /* RGB output function */
     uint8_t scale                           /* Output de-scaling factor (0 to 3) */

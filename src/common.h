@@ -222,11 +222,10 @@ void menu_render(unsigned fcnt);     // Renders the menu to the backframe
 void menu_keypress(unsigned newkeys);   // Notifies key press
 bool menu_background(void);  // Between-frames work (cover lookup), true if a redraw is needed
 bool menu_is_idle(void);
-unsigned menu_saver_frames(void);  // Idle frames before the screen saver starts (0: not now)
-void menu_saver_begin(void);       // Before the screen saver (silences the menu)
+unsigned menu_saver_frames(void);  // Idle frames before the auto sleep (0: not now)
+void menu_saver_begin(void);       // Before the auto sleep (silences the menu)
 void menu_saver_end(void);         // After it: sets the menu's video mode up again
-void screensaver_run(unsigned off_frames);
-#define SAVER_SLEEP_FRAMES  (5 * 60 * 60)   // The screen saver runs 5 minutes, then the screen goes off  // True if the last frame is final (no animations running)
+void auto_sleep_run(void);  // True if the last frame is final (no animations running)
 void menu_flip();       // Swaps front and back buffer to show the last rendered frame.
 uint16_t get_keypress();
 

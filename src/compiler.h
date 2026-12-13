@@ -22,10 +22,16 @@
   #define ARM_CODE     __attribute__((target("arm")))
   #define IWRAM_CODE   __attribute__((section(".iwram_code"), long_call))
   #define IWRAM_RODATA __attribute__((section(".iwram_rodata")))
+  // Picture viewer overlay: copied into IWRAM (where the deepest part of the stack would be) only
+  // while a picture is decoded, see ovl_img_load()
+  #define OVL_IMG_CODE   __attribute__((section(".ovlimg_code"), long_call, target("arm")))
+  #define OVL_IMG_RODATA __attribute__((section(".ovlimg_rodata")))
 #else
   #define ARM_CODE
   #define IWRAM_CODE
   #define IWRAM_RODATA
+  #define OVL_IMG_CODE
+  #define OVL_IMG_RODATA
 #endif
 
 #define NOINLINE __attribute__((noinline))

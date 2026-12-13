@@ -58,6 +58,7 @@ typedef struct {
   uint32_t menu_anim_speed;            // Menu animation speed (low byte), IGM_NO_ANIM: no gliding bars
   uint16_t menu_palette[8];            // Palette colors for the menu
   uint32_t savefile_backups;           // Backup count
+  uint32_t sleep_frames;               // Auto sleep: V-blanks without a key down (~0: never)
   char savefile_pattern[256];          // File name (without the .sav) pattern
   char statefile_pattern[256];         // File name (without the .X.state) pattern
   char guide_file[256];                // Text guide: the ROM path with a .txt extension

@@ -216,7 +216,7 @@ static void wait_vblanks(unsigned n) {
   }
 }
 
-// Waits n V-blanks. For the screen saver (keys == 0): stops early, returning true, at a key press.
+// Waits n V-blanks. Before the auto sleep (saver): stops early, returning true, at a key press.
 static bool anim_wait(unsigned n, bool saver) {
   while (n--) {
     wait_vblanks(1);
@@ -226,7 +226,7 @@ static bool anim_wait(unsigned n, bool saver) {
   return false;
 }
 
-// Boot logo, or (saver) one round of the screen saver: then any key ends it right away (true).
+// Boot logo, or (saver) the one before the auto sleep: then any key ends it right away (true).
 static bool boot_logo_anim(bool saver) {
   char ver[48];
   npf_snprintf(ver, sizeof(ver), FW_VERSION_FMT, FW_VERSION_ARGS);
@@ -238,7 +238,7 @@ static bool boot_logo_anim(bool saver) {
   if (!h || memcmp(h->magic, "LGB1", 4)) {
     // No artwork (should not happen): just the version
     draw_text_idx8_bus16(ver, &page0[(SCREEN_HEIGHT / 2 + 18) * SCREEN_WIDTH + vx], SCREEN_WIDTH, 0x5);
-    return anim_wait(saver ? 240 : 0, saver);
+    return anim_wait(saver ? 90 : 0, saver);
   }
   const uint8_t *base = (const uint8_t*)h;
   for (unsigned i = 0; i < 8; i++)
@@ -297,13 +297,13 @@ static bool boot_logo_anim(bool saver) {
       return true;
   }
   draw_text_idx8_bus16(ver, &page0[h->ver_y * SCREEN_WIDTH + vx], SCREEN_WIDTH, h->grey);
-  // Half a second with the whole logo (it also stays during the SD card setup), the screen saver
-  // keeps it for four seconds before the next round
-  return !skip && anim_wait(saver ? 240 : 30, saver);
+  // Half a second with the whole logo (it also stays during the SD card setup), before the auto
+  // sleep a second and a half
+  return !skip && anim_wait(saver ? 90 : 30, saver);
 }
 
-// Screen saver: the boot animation over and over, until a key is pressed. After off_frames the
-// console goes to sleep (BIOS Stop: CPU, screen and sound off) and any key wakes it up.
+// Auto sleep: the boot animation once, then the console goes to sleep (BIOS Stop: CPU, screen and
+// sound off) and any key wakes it up. A key during the animation goes back right away.
 // The key that ends it is not seen by the menu. The menu sets up its video mode again afterwards.
 #define REG_KEYCNT_W   (*((volatile uint16_t *) 0x04000132))
 
@@ -322,7 +322,7 @@ static void screen_sleep(void) {
   REG_IME = ime;
 }
 
-void screensaver_run(unsigned off_frames) {
+void auto_sleep_run(void) {
   uint16_t pal[8];
   for (unsigned i = 0; i < 8; i++)
     pal[i] = MEM_PALETTE[i];
@@ -338,20 +338,13 @@ void screensaver_run(unsigned off_frames) {
 
   // (the frames are in the SDRAM assets: the SD interface is off meanwhile, see main_gba)
   set_supercard_mode(MAPPED_SDRAM, true, false);
-  const unsigned t0 = frame_count;
-  while (1) {
-    wait_vblanks(1);
-    REG_DISPCNT = 0x80;
-    dma_memset16(MEM_VRAM, 0, 2 * 0xA000 / 2);   // Both mode 4 pages, background colour
-    MEM_PALETTE[0] = 0;
-    REG_DISPCNT = 0x0404;                         // Mode 4, BG2, page 0
-    if (boot_logo_anim(true))
-      break;
-    if (frame_count - t0 >= off_frames) {
-      screen_sleep();
-      break;
-    }
-  }
+  wait_vblanks(1);
+  REG_DISPCNT = 0x80;
+  dma_memset16(MEM_VRAM, 0, 2 * 0xA000 / 2);     // Both mode 4 pages, background colour
+  MEM_PALETTE[0] = 0;
+  REG_DISPCNT = 0x0404;                           // Mode 4, BG2, page 0
+  if (!boot_logo_anim(true))
+    screen_sleep();
   set_supercard_mode(MAPPED_SDRAM, true, true);
 
   // Back to the menu once the keys are released, without the press
@@ -434,7 +427,7 @@ static int main_gba() {
   // An idle menu costs nothing (and the screen simply keeps showing the last frame).
   bool redraw = false;
   unsigned prev_frame = frame_count;
-  unsigned idle_since = frame_count;    // Last frame with a key down (for the screen saver)
+  unsigned idle_since = frame_count;    // Last frame with a key down (for the auto sleep)
   while (1) {
     uint16_t mkeys = get_keypress();
     if (mkeys) {
@@ -448,7 +441,7 @@ static int main_gba() {
       const unsigned sf = menu_saver_frames();
       if (sf && frame_count - idle_since >= sf) {
         menu_saver_begin();
-        screensaver_run(SAVER_SLEEP_FRAMES);
+        auto_sleep_run();
         menu_saver_end();
         idle_since = prev_frame = frame_count;
         redraw = true;

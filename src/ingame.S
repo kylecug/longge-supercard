@@ -69,6 +69,7 @@
 .globl ingame_menu_palette
 .globl font_base_addr
 .globl savefile_backups
+.globl ingame_sleep_frames
 .globl cheat_base_addr
 .globl spill_addr
 .globl savefile_pattern
@@ -125,11 +126,23 @@ has_rtc_support:       .word 0x0    // Filled with a boolean to allow tweaking R
 menu_anim_speed:       .word 0x0    // Menu animation speed
 ingame_menu_palette:   .fill 8,2,0  // Filled with background, foreground and select colors
 savefile_backups:      .word 0x0    // Fill the number of backups to preserve.
+ingame_sleep_frames:   .word 0x0    // Auto sleep: V-blanks without a key down (~0: never)
 
 savefile_pattern:      .fill 256, 1, 0          // File name pattern (NULL terminated)
 savestate_pattern:     .fill 256, 1, 0          // File name pattern (NULL terminated)
 guide_file:            .fill 256, 1, 0          // Text guide: the .txt next to the ROM (NULL terminated)
 
+
+// Auto sleep counter (FIQ r9, see the entry points): returns it and clears it.
+def_function(fiq_idle_take):
+  mrs r3, cpsr
+  bic r2, r3, $0x1F
+  orr r2, r2, $0xD1          // FIQ mode, interrupts off
+  msr cpsr_c, r2
+  mov r0, r9
+  mov r9, $0
+  msr cpsr_c, r3
+  bx lr
 
 // Play time counter (FIQ r8, see the entry points): returns the V-blanks counted and sets the
 // counter to r0 (the frames left over).
@@ -204,6 +217,17 @@ restore_spill_data:
   bne restore_spill_data
   bx lr
 
+// Auto sleep: r9 of the FIQ mode counts the V-blanks with no key down (r0 = 0x04000000, the CPU in
+// FIQ mode, r1 free). The flags say whether ingame_sleep_frames was reached (hs).
+#define IDLE_COUNT                                                  \
+  ldr r1, [r0, #REG_P1];         /* The keys, 1: released */        \
+  mov r1, r1, lsl #22;           /* Carry from cmn: all ten up */   \
+  cmn r1, $0x400000;                                                \
+  addcs r9, r9, $1;                                                 \
+  movcc r9, $0;                                                     \
+  ldr r1, ingame_sleep_frames;                                      \
+  cmp r9, r1;
+
 .balign 8
 ingame_menu_entrypoint_nocheats:
 
@@ -219,7 +243,9 @@ ingame_menu_entrypoint_nocheats:
   orr r2, r2, $0x11
   msr cpsr_c, r2
   add r8, r8, $1
-  msr cpsr_c, r3
+  IDLE_COUNT
+  msr cpsr_c, r3             // (the flags stay)
+  bhs ingame_menu_entry      // Auto sleep (the menu sees r9 and sleeps)
 
   ldr r2, (ingame_menu_hotkey + 2)    // Read mask from constant pool (rotate by 16)
   ldr r1, [r0, #REG_P1]      // It's actually a 16 bit reg really
@@ -240,7 +266,9 @@ ingame_menu_entrypoint_cheats:
   orr r2, r2, $0x11
   msr cpsr_c, r2
   add r8, r8, $1
-  msr cpsr_c, r3
+  IDLE_COUNT
+  msr cpsr_c, r3             // (the flags stay)
+  bhs ingame_menu_entry      // Auto sleep (the menu sees r9 and sleeps)
 
   // Process cheat code, this is V-Blank!
   push {r5-r6, lr}
@@ -263,9 +291,9 @@ ingame_menu_entry:
   strh r0, [r1, #-2]; strh r0, [r1, #-2]
 
   // Calculate the sob_addr (payload base address)
-  9: mov r0, pc;
-     sub r0, $(9b - ingame_menu + 8);
-     str r0, sob_addr
+  // (adrl: two instructions, it is too far for a single immediate)
+  adrl r0, ingame_menu
+  str r0, sob_addr
 
   // Calculate the spill addr
   ldr r1, =__BINARY_SIZE__
@@ -581,6 +609,14 @@ ingame_menu_mid_entrypoint_cheats:
   pop {r5-r6, lr}
 
   mov r0, $0x04000000
+  mrs r3, cpsr               // Auto sleep counter (see above, no play time on NOR yet)
+  bic r2, r3, $0x1F
+  orr r2, r2, $0x11
+  msr cpsr_c, r2
+  IDLE_COUNT
+  msr cpsr_c, r3
+  bhs ingame_menu_entry
+
   ldr r2, (ingame_menu_hotkey + 2)    // Read mask from constant pool (rotate by 16)
   ldr r1, [r0, #REG_P1]      // It's actually a 16 bit reg really
   cmp r2, r1, lsl #16        // Compare the lowest 16 bits only!

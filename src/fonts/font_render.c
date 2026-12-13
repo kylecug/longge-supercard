@@ -71,6 +71,10 @@ typedef struct {
 
 static t_blkcache blkcache[2];
 
+// Set while the font pack in SDRAM may be overwritten (a big ROM being loaded over it): only the
+// ASCII font embedded in the firmware is used then.
+static bool font_embedded_only;
+
 #ifndef NO_SUPERCARD_INIT
 // Advance (glyph width plus spacing) of recently measured characters. Measuring text (to fit or
 // truncate it) is done for every row the menu draws, every frame, and decoding the advance reads
@@ -87,6 +91,13 @@ void font_cache_flush(void) {
   #ifndef NO_SUPERCARD_INIT
   memset(wcache_code, 0, sizeof(wcache_code));
   #endif
+}
+
+void font_embedded_ascii(bool on) {
+  if (font_embedded_only != on) {
+    font_embedded_only = on;
+    font_cache_flush();       // Cached blocks and widths belong to the other font
+  }
 }
 
 // Fills the render info for a character that belongs to the (cached) block.
@@ -145,7 +156,7 @@ static bool lookup_chptr(uint32_t code, t_char_render_info *chinfo) {
     font_ascii_embedded,
   };
 
-  for (unsigned j = 0; j < sizeof(font_dblist)/sizeof(font_dblist[0]); j++) {
+  for (unsigned j = font_embedded_only ? 1 : 0; j < sizeof(font_dblist)/sizeof(font_dblist[0]); j++) {
     const t_charblock_header *chdat = (const t_charblock_header*)(font_dblist[j]);
 
     // Points to the data area (after all the indices)

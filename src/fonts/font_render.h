@@ -19,6 +19,8 @@
 #ifndef _FONT_RENDER_H_
 #define _FONT_RENDER_H_
 
+#include <stdbool.h>
+
 // Size (in bytes) of the font graphs DB
 unsigned font_block_size();
 
@@ -27,6 +29,10 @@ extern uint16_t font_row_mask;
 
 // Drops the cached glyph block lookups, call after replacing the font data in memory.
 void font_cache_flush(void);
+
+// Draw only with the ASCII font built into the firmware (the font pack in SDRAM is being
+// overwritten, while loading a big ROM) or go back to the font pack.
+void font_embedded_ascii(bool on);
 
 // Returns the number of unicode characters in an encoded utf-8 buffer.
 unsigned utf8_strlen(const char *s);

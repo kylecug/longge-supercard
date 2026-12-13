@@ -821,9 +821,13 @@ static void loadrom_progress(unsigned done, unsigned total) {
   if (w)
     round_box(frame, bl + 2, bl + 2 + MAX(w, 8), bt + 2, bb - 2, SEL_COLOR, SEL_COLOR);
 
+  // A ROM over 14.5MB is written over the font pack in SDRAM while it loads, so the digits come
+  // from the ASCII font built into the firmware (the same 12px glyphs).
   char tmp[8];
   npf_snprintf(tmp, sizeof(tmp), "%u%%", pct);
+  font_embedded_ascii(true);
   draw_central_text(tmp, frame, SCREEN_WIDTH / 2, pt + 9);
+  font_embedded_ascii(false);
 
   dma_memset16(MEM_OAM, 0, 256);  // Clear icons
 
@@ -5230,6 +5234,10 @@ static void render_txt_menu(volatile uint8_t *frame) {
 #define IMG_SCR       ((volatile uint8_t*)(TXT_BUF + 0x510000))      // The 240x160 screen (palette numbers)
 #define IMG_SAVED     ((volatile uint16_t*)(TXT_BUF + 0x520000))     // The palette of the menu
 #define IMG_P8        ((volatile uint8_t*)(TXT_BUF + 0x530000))      // Original size: the picture in palette numbers
+#define IMG_PALF      ((volatile uint16_t*)(TXT_BUF + 0x520200))     // Kept palette of the fit view
+#define IMG_PALO      ((volatile uint16_t*)(TXT_BUF + 0x520400))     // Kept palette of the original size view
+#define IMG_SRCPAL    ((volatile uint16_t*)(TXT_BUF + 0x520600))     // BMP: palette of the file
+#define IMG_ROWMAX    1024                                           // Longest row the work buffers take
 #define IMG_PAL0      20
 #define IMG_NPAL      219
 #define IMG_BORDER    239
@@ -5262,12 +5270,32 @@ static struct {
   t_anim ax, ay;                 // Original size: where the view glides to (1/16 pixels)
   int sdir;                      // Slide: -1 / 1 previous / next picture
   unsigned sph, st;              // Slide: 1 out, 2 loading, 3 in, 4 bounce; frames into it
+  bool cf, co;                   // Fit / original size view kept (IMG_SCR, IMG_P8 and their palettes)
+  bool fill;                     // Fit: decoded smaller than the picture, scale it up to the screen
+  uint8_t fs;                    // IMG_RGB holds the fit view's JPEG decoded at 1/(1 << fs), 0xFF: not
+  bool fex, oex;                 // Their exact flags
+  unsigned ow1, oh1, ops;        // Original size view: its size and stride
+  unsigned ovx, ovy;             // Original size view: where it was left
   uint16_t pal[IMG_NPAL];
-  uint16_t src[256];             // Palette of the file
-  uint16_t row16[240];
-  uint8_t row8[240];
   unsigned jpos;
 } img __attribute__((aligned(4), section(".ewram")));
+
+// The overlay (IWRAM, see the linker script) and its work area: the JPEG decoder pool while
+// decoding, then the row buffers and the dither table.
+extern uint8_t __OVL_IMG_START__[], __OVL_IMG_LMA__[], __OVL_IMG_SIZE__[], __OVL_IMG_WORK__[], __OVL_IMG_WORK_END__[];
+typedef struct {
+  uint16_t row16[IMG_ROWMAX];    // A row of IMG_RGB
+  uint8_t row8[IMG_ROWMAX];      // The same in palette numbers
+  uint16_t big16[SCREEN_WIDTH];  // Fit: the row resized
+  uint16_t xmap[SCREEN_WIDTH];   // Fit: screen column to picture column
+  uint8_t dq[16][32];            // Dither: cube level of each 5-bit value at each threshold
+} t_imgwork;
+#define IMG_WK        ((t_imgwork*)__OVL_IMG_WORK__)
+_Static_assert(sizeof(t_imgwork) <= 0x1600, "Picture work area too small");    // (see the linker script)
+
+static void ovl_img_load(void) {
+  dma_memcpy32(__OVL_IMG_START__, __OVL_IMG_LMA__, (unsigned)__OVL_IMG_SIZE__ / 4);
+}
 
 static inline unsigned ib(unsigned o) { return TXT_BUF[o]; }
 static inline unsigned i16(unsigned o) { return ib(o) | ib(o + 1) << 8; }
@@ -5326,7 +5354,7 @@ SIZE_OPT static bool img_bmp(void) {
     const unsigned o = 14 + bi.dib + i * 4;
     if (o + 3 >= len)
       return false;
-    img.src[i] = img_rgb(ib(o + 2), ib(o + 1), ib(o));
+    IMG_SRCPAL[i] = img_rgb(ib(o + 2), ib(o + 1), ib(o));
   }
   const unsigned d = img_scale(w, h, false);
   if (!d)
@@ -5344,7 +5372,7 @@ SIZE_OPT static bool img_bmp(void) {
         c = img_rgb(ib(o + bi.ro), ib(o + bi.go), ib(o + bi.bo));
       } else {
         const unsigned bit = sx * bpp, v = ib(base + bit / 8);
-        c = img.src[(v >> (8 - bpp - (bit & 7))) & ((1U << bpp) - 1)];
+        c = IMG_SRCPAL[(v >> (8 - bpp - (bit & 7))) & ((1U << bpp) - 1)];
       }
       img_put(x, y, c);
     }
@@ -5356,23 +5384,41 @@ static size_t jd_in(JDEC *jd, uint8_t *buf, size_t n) {
   (void)jd;
   if (n > img.len - img.jpos)
     n = img.len - img.jpos;
-  if (buf)
-    for (unsigned i = 0; i < n; i++)
+  if (buf) {
+    unsigned i = 0;
+    if (!(img.jpos & 1) && !((uintptr_t)buf & 1) && n >= 2) {      // (most of it: whole reads)
+      i = n & ~1u;
+      dma_memcpy16(buf, (const void*)&TXT_BUF[img.jpos], i / 2);
+    }
+    for (; i < n; i++)
       buf[i] = ib(img.jpos + i);
+  }
   img.jpos += n;
   return n;
 }
 
-static int jd_out(JDEC *jd, void *bm, JRECT *r) {
+// A decoded block (BGR555, see jd_mcu_output) into IMG_RGB, turned: the place of its top left and
+// the steps to the next pixel and the next row.
+OVL_IMG_CODE static int jd_out(JDEC *jd, void *bm, JRECT *r) {
   (void)jd;
   const uint16_t *p = bm;
-  const unsigned wd = r->right - r->left + 1;
-  for (unsigned y = r->top; y <= r->bottom; y++, p += wd) {
-    if (y >= img.sh || r->left >= img.sw)
-      continue;
-    const unsigned cnt = MIN(wd, img.sw - r->left);
-    for (unsigned x = 0; x < cnt; x++)
-      img_put(r->left + x, y, (p[x] & 31) | ((p[x] >> 6) & 31) << 5 | (p[x] >> 11) << 10);    // (this build of TJpgDec gives BGR565)
+  const unsigned sw = img.sw, sh = img.sh, x = r->left, y = r->top, wd = r->right - x + 1;
+  if (x >= sw || y >= sh)
+    return 1;
+  const unsigned cw = MIN(wd, sw - x), chh = MIN((unsigned)(r->bottom - y + 1), sh - y);
+  const int w1 = img.w1;
+  volatile uint16_t *d;
+  int dx, dy;
+  switch (img.rot) {
+  case 0:  d = &IMG_RGB[y * w1 + x];                       dx = 1;   dy = w1;  break;
+  case 1:  d = &IMG_RGB[x * w1 + sh - 1 - y];              dx = w1;  dy = -1;  break;
+  case 2:  d = &IMG_RGB[(sh - 1 - y) * w1 + sw - 1 - x];   dx = -1;  dy = -w1; break;
+  default: d = &IMG_RGB[(sw - 1 - x) * w1 + y];            dx = -w1; dy = 1;   break;
+  }
+  for (unsigned j = 0; j < chh; j++, p += wd, d += dy) {
+    volatile uint16_t *q = d;
+    for (unsigned i = 0; i < cw; i++, q += dx)
+      *q = p[i];
   }
   return 1;
 }
@@ -5381,11 +5427,26 @@ static int jd_out(JDEC *jd, void *bm, JRECT *r) {
 SIZE_OPT static bool img_jpeg(void) {
   JDEC jd;
   img.jpos = 0;
-  unsigned poolsz;
-  void *pool = tl_work(&poolsz);        // (TJpgDec work area: the picture viewer is not in tile mode)
-  if (tilemode || JDR_OK != jd_prepare(&jd, jd_in, pool, poolsz, NULL))
+  if (JDR_OK != jd_prepare(&jd, jd_in, __OVL_IMG_WORK__, __OVL_IMG_WORK_END__ - __OVL_IMG_WORK__, NULL))
     return false;
-  const unsigned d = img_scale(jd.width, jd.height, true);
+  unsigned d;
+  if (img.orig)
+    d = img_scale(jd.width, jd.height, true);
+  else {
+    // Fit: 1/8 is several times faster to decode than the rest (no IDCT), so it is used if it
+    // has at least half the pixels shown (img_blit scales it up). Otherwise the smallest decode
+    // that still has all of them, img_blit shrinks it the rest of the way.
+    const unsigned bw = (img.rot & 1) ? SCREEN_HEIGHT : SCREEN_WIDTH, bh = (img.rot & 1) ? SCREEN_WIDTH : SCREEN_HEIGHT;
+    d = 1;
+    if (jd.width >= 4 * bw || jd.height >= 4 * bh)
+      d = 8;
+    while (d < 8 && (jd.width >= 2 * d * bw || jd.height >= 2 * d * bh))
+      d *= 2;
+    while (d < 8 && ((jd.width + d - 1) / d > IMG_ROWMAX || ((jd.width + d - 1) / d) * ((jd.height + d - 1) / d) > IMG_MAXPIX))
+      d *= 2;
+    if ((jd.width + d - 1) / d > IMG_ROWMAX || ((jd.width + d - 1) / d) * ((jd.height + d - 1) / d) > IMG_MAXPIX)
+      d = 0;
+  }
   unsigned s = 0;
   while ((1U << s) < d)
     s++;
@@ -5393,89 +5454,115 @@ SIZE_OPT static bool img_jpeg(void) {
     return false;
   img.w0 = jd.width;
   img.h0 = jd.height;
+  img.fill = s != 0;
+  if (!img.orig)
+    img.fs = s;
   img_size(jd.width >> s, jd.height >> s);
   return JDR_OK == jd_decomp(&jd, jd_out, s);
 }
 
-// 6x6x6 cube with an ordered dither (the position decides which way a color is rounded)
-static unsigned img_dith(unsigned c, unsigned x, unsigned y) {
-  static const uint8_t bay[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
-  const unsigned t = bay[(y & 3) * 4 + (x & 3)];
-  unsigned idx = 0;
-  for (unsigned ch = 0; ch < 3; ch++) {
-    unsigned l = ((((c >> (5 * ch)) & 31) * 165 >> 6) + t) >> 4;
-    idx = idx * 6 + (l > 5 ? 5 : l);
+// 6x6x6 cube with an ordered dither (the position decides which way a color is rounded): the
+// table has the level of each 5-bit value for each of the 16 thresholds
+static void img_dqtab(void) {
+  for (unsigned t = 0; t < 16; t++)
+    for (unsigned v = 0; v < 32; v++) {
+      const unsigned l = ((v * 165 >> 6) + t) >> 4;
+      IMG_WK->dq[t][v] = l > 5 ? 5 : l;
+    }
+}
+
+// n pixels (BGR555) to palette numbers; x, y: where the first one is (for the dither)
+OVL_IMG_CODE static void img_row(const uint16_t *src, uint8_t *dst, unsigned n, unsigned x, unsigned y) {
+  if (img.exact) {
+    for (unsigned i = 0; i < n; i++)
+      dst[i] = IMG_PAL0 - 1 + IMG_LUT[src[i]];
+    return;
   }
-  return IMG_PAL0 + idx;
+  static const uint8_t bay[16] OVL_IMG_RODATA = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+  const uint8_t *q[4];
+  for (unsigned j = 0; j < 4; j++)
+    q[j] = IMG_WK->dq[bay[(y & 3) * 4 + ((x + j) & 3)]];
+  for (unsigned i = 0; i < n; i++) {
+    const unsigned c = src[i];
+    const uint8_t *t = q[i & 3];
+    dst[i] = IMG_PAL0 + t[c & 31] * 36 + t[(c >> 5) & 31] * 6 + t[c >> 10];
+  }
 }
 
 // The palette of IMG_RGB: its colors if there are few enough, otherwise the color cube
-SIZE_OPT static void img_pal(void) {
+OVL_IMG_CODE NOINLINE static void img_pal(void) {
+  t_imgwork *wk = IMG_WK;
   dma_memset16(IMG_LUT, 0, 32768);
   unsigned n = 0;
   img.exact = true;
-  for (unsigned i = 0; i < img.w1 * img.h1; i++) {
-    const unsigned c = IMG_RGB[i];
-    if (!IMG_LUT[c]) {
-      if (n >= IMG_NPAL) {
-        img.exact = false;
-        break;
+  const unsigned w1 = img.w1, tot = img.w1 * img.h1;
+  for (unsigned i = 0; i < tot && img.exact; ) {
+    const unsigned m = MIN(MIN(tot - i, w1), (unsigned)IMG_ROWMAX);
+    dma_memcpy16(wk->row16, (const void*)&IMG_RGB[i], m);
+    for (unsigned j = 0; j < m; j++) {
+      const unsigned c = wk->row16[j];
+      if (!IMG_LUT[c]) {
+        if (n >= IMG_NPAL) {
+          img.exact = false;
+          break;
+        }
+        img.pal[n] = c;
+        IMG_LUT[c] = ++n;
       }
-      img.pal[n] = c;
-      IMG_LUT[c] = ++n;
     }
+    i += m;
   }
   if (!img.exact)
     for (unsigned i = 0; i < 216; i++)
       img.pal[i] = ((i / 36) * 31 + 2) / 5 | ((i / 6 % 6) * 31 + 2) / 5 << 5 | ((i % 6) * 31 + 2) / 5 << 10;
 }
 
-// IMG_RGB to the screen: fit (enlarged by a whole factor if it is small) or original size, the
-// part that starts at vx, vy
+// Fit: IMG_RGB to the screen, enlarged by a whole factor if it is small, shrunk if it is bigger
+// than the screen (a picture that is too big even when decoded at 1/8)
 SIZE_OPT static void img_blit(void) {
+  t_imgwork *wk = IMG_WK;
   const unsigned w1 = img.w1, h1 = img.h1;
-  unsigned k = 1;
-  if (!img.orig) {
-    k = SCREEN_WIDTH / w1;
-    if (SCREEN_HEIGHT / h1 < k)
-      k = SCREEN_HEIGHT / h1;
+  const unsigned k = MIN(SCREEN_WIDTH / w1, SCREEN_HEIGHT / h1);
+  unsigned step = 0, vw, vh;                     // (picture pixels per screen pixel, 16.16)
+  if (k >= 2 || (k && !img.fill)) {
+    vw = w1 * k;
+    vh = h1 * k;
+  } else {
+    step = MAX(((w1 << 16) + SCREEN_WIDTH - 1) / SCREEN_WIDTH, ((h1 << 16) + SCREEN_HEIGHT - 1) / SCREEN_HEIGHT);
+    vw = MIN((w1 << 16) / step, (unsigned)SCREEN_WIDTH);
+    vh = MIN((h1 << 16) / step, (unsigned)SCREEN_HEIGHT);
   }
-  const unsigned fw = w1 * k, fh = h1 * k, vw = MIN(fw, SCREEN_WIDTH), vh = MIN(fh, SCREEN_HEIGHT);
   const unsigned ox = (SCREEN_WIDTH - vw) / 2, oy = (SCREEN_HEIGHT - vh) / 2;
-  img.vx = MIN(img.vx, fw - vw);
-  img.vy = MIN(img.vy, fh - vh);
-  const unsigned vx = img.vx, vy = img.vy, x0 = k == 1 ? vx : vx / k;
-  const unsigned span = (k == 1 ? vx + vw - 1 : (vx + vw - 1) / k) - x0 + 1;
+  for (unsigned x = 0; x < vw; x++)
+    wk->xmap[x] = step ? (x * step) >> 16 : x / k;
+  img.vx = img.vy = 0;
   for (unsigned y = 0; y < SCREEN_HEIGHT; y++) {
-    memset(img.row8, IMG_BORDER, sizeof(img.row8));
+    memset(wk->row8, IMG_BORDER, SCREEN_WIDTH);
     if (y >= oy && y < oy + vh) {
-      const unsigned sy = k == 1 ? y - oy + vy : (y - oy + vy) / k;
-      dma_memcpy16(img.row16, (const void*)&IMG_RGB[sy * w1 + x0], span);
-      for (unsigned x = 0; x < vw; x++) {
-        const unsigned c = img.row16[(k == 1 ? vx + x : (vx + x) / k) - x0];
-        img.row8[ox + x] = img.exact ? IMG_PAL0 + IMG_LUT[c] - 1 : img_dith(c, x, y);
-      }
+      const unsigned sy = step ? ((y - oy) * step) >> 16 : (y - oy) / k;
+      dma_memcpy16(wk->row16, (const void*)&IMG_RGB[sy * w1], w1);
+      for (unsigned x = 0; x < vw; x++)
+        wk->big16[x] = wk->row16[wk->xmap[x]];
+      img_row(wk->big16, &wk->row8[ox], vw, 0, y);
     }
-    dma_memcpy16(&IMG_SCR[y * 240], img.row8, 120);
+    dma_memcpy16(&IMG_SCR[y * 240], wk->row8, SCREEN_WIDTH / 2);
   }
 }
 
 // Original size: the whole picture to palette numbers, so moving around only copies (the dither
 // follows the picture, it moves with it)
 SIZE_OPT static void img_conv(void) {
+  t_imgwork *wk = IMG_WK;
   const unsigned w1 = img.w1;
   img.ps = (w1 + 1) & ~1u;
   for (unsigned y = 0; y < img.h1; y++)
-    for (unsigned x0 = 0; x0 < w1; x0 += SCREEN_WIDTH) {
-      const unsigned n = MIN((unsigned)SCREEN_WIDTH, w1 - x0);
-      dma_memcpy16(img.row16, (const void*)&IMG_RGB[y * w1 + x0], n);
-      for (unsigned x = 0; x < n; x++) {
-        const unsigned c = img.row16[x];
-        img.row8[x] = img.exact ? IMG_PAL0 + IMG_LUT[c] - 1 : img_dith(c, x0 + x, y);
-      }
+    for (unsigned x0 = 0; x0 < w1; x0 += IMG_ROWMAX) {
+      const unsigned n = MIN((unsigned)IMG_ROWMAX, w1 - x0);
+      dma_memcpy16(wk->row16, (const void*)&IMG_RGB[y * w1 + x0], n);
+      img_row(wk->row16, wk->row8, n, x0, y);
       if (n & 1)
-        img.row8[n] = IMG_BORDER;
-      dma_memcpy16(&IMG_P8[y * img.ps + x0], img.row8, (n + 1) / 2);
+        wk->row8[n] = IMG_BORDER;
+      dma_memcpy16(&IMG_P8[y * img.ps + x0], wk->row8, (n + 1) / 2);
     }
 }
 
@@ -5546,26 +5633,69 @@ static void image_close(void) {
   spop.pop_num = POPUP_NONE;
 }
 
-// Decodes the file in SDRAM (turned, fit or original size) and shows it. False: it can not.
+// The view (fit or original size) is kept: going back to it needs no decoding
+static bool img_kept(void) {
+  return img.orig ? img.co : img.cf;
+}
+
+// Decodes the file in SDRAM (turned, fit or original size) and shows it, or takes the kept view.
+// False: it can not.
 static bool image_decode(void) {
   txt_mem(true);
-  bool ok = (ib(0) == 0xFF && ib(1) == 0xD8) ? img_jpeg() : img_bmp();
-  if (ok) {
-    img_pal();
-    if (img.orig) {           // (the middle of the picture)
-      img.vx = img.w1 / 2;
-      img.vy = img.h1 / 2;
-      img.vx = img.vx > SCREEN_WIDTH / 2 ? img.vx - SCREEN_WIDTH / 2 : 0;
-      img.vy = img.vy > SCREEN_HEIGHT / 2 ? img.vy - SCREEN_HEIGHT / 2 : 0;
-      img.vx = MIN(img.vx, img_maxvx());
-      img.vy = MIN(img.vy, img_maxvy());
-      anim_snap(&img.ax, img.vx * 16);
-      anim_snap(&img.ay, img.vy * 16);
-      img_conv();
-    } else {
-      img.vx = img.vy = 0;
-      img_blit();
+  bool ok = true;
+  if (img.orig && img.co) {
+    img.w1 = img.ow1;
+    img.h1 = img.oh1;
+    img.ps = img.ops;
+    img.exact = img.oex;
+    img.vx = MIN(img.ovx, img_maxvx());
+    img.vy = MIN(img.ovy, img_maxvy());
+    anim_snap(&img.ax, img.vx * 16);
+    anim_snap(&img.ay, img.vy * 16);
+    dma_memcpy16(img.pal, (const void*)IMG_PALO, IMG_NPAL);
+  } else if (!img.orig && img.cf) {
+    img.exact = img.fex;
+    img.vx = img.vy = 0;
+    dma_memcpy16(img.pal, (const void*)IMG_PALF, IMG_NPAL);
+  } else {
+    ovl_img_load();
+    // Big photos are shown at 1/8 both ways: the original size view then takes the fit view's
+    // decoded picture as it is, with no second decoding
+    if (img.orig && img.cf && img.fs < 4 && img_scale(img.w0, img.h0, true) == (1U << img.fs))
+      img_size(img.w0 >> img.fs, img.h0 >> img.fs);
+    else {
+      img.fill = false;
+      img.fs = 0xFF;
+      ok = (ib(0) == 0xFF && ib(1) == 0xD8) ? img_jpeg() : img_bmp();
     }
+    if (ok) {
+      img_dqtab();
+      img_pal();
+      if (img.orig) {           // (the middle of the picture)
+        img.vx = img.w1 / 2;
+        img.vy = img.h1 / 2;
+        img.vx = img.vx > SCREEN_WIDTH / 2 ? img.vx - SCREEN_WIDTH / 2 : 0;
+        img.vy = img.vy > SCREEN_HEIGHT / 2 ? img.vy - SCREEN_HEIGHT / 2 : 0;
+        img.vx = MIN(img.vx, img_maxvx());
+        img.vy = MIN(img.vy, img_maxvy());
+        anim_snap(&img.ax, img.vx * 16);
+        anim_snap(&img.ay, img.vy * 16);
+        img_conv();
+        img.ow1 = img.w1;
+        img.oh1 = img.h1;
+        img.ops = img.ps;
+        img.oex = img.exact;
+        dma_memcpy16(IMG_PALO, img.pal, IMG_NPAL);
+        img.co = true;
+      } else {
+        img_blit();
+        img.fex = img.exact;
+        dma_memcpy16(IMG_PALF, img.pal, IMG_NPAL);
+        img.cf = true;
+      }
+    }
+  }
+  if (ok) {
     img.p8 = img.orig;
     img_fkey[0] = img_fkey[1] = 0;
   }
@@ -5573,8 +5703,8 @@ static bool image_decode(void) {
   return ok;
 }
 
-// Loads and shows a picture (the viewer is open already when going to the next one).
-static void image_show(const char *fn) {
+// The file into SDRAM (its own function: the read buffer is off the stack while decoding)
+static NOINLINE bool image_read(const char *fn) {
   FIL fd;
   bool ok = FR_OK == f_open(&fd, fn, FA_READ);
   if (ok) {
@@ -5594,6 +5724,13 @@ static void image_show(const char *fn) {
     f_close(&fd);
     img.len = pos;
   }
+  return ok;
+}
+
+// Loads and shows a picture (the viewer is open already when going to the next one).
+static void image_show(const char *fn) {
+  img.cf = img.co = false;
+  bool ok = image_read(fn);
   strbcpy(img.path, fn, sizeof(img.path));
   if (ok)
     ok = image_decode();
@@ -5645,7 +5782,8 @@ static void image_nav(int dir) {
 
 // Decodes the picture again (turned, other size) and shows it, or the part of it that is on screen
 static void image_redo(void) {
-  show_loading();
+  if (!img_kept())
+    show_loading();
   if (!image_decode()) {
     spop.alert_msg = msgs[lang_id][MSG_ERR_READ];
     image_close();
@@ -5800,9 +5938,14 @@ static void keypress_popup_image(unsigned newkeys) {
   }
   else if (newkeys & KEY_BUTTSEL) {
     img.rot = (img.rot + 1) & 3;
+    img.cf = img.co = false;      // (the kept views are not turned)
     image_redo();
   }
   else if (newkeys & KEY_BUTTA) {
+    if (img.orig) {               // (back to the same place next time)
+      img.ovx = img.vx;
+      img.ovy = img.vy;
+    }
     img.orig = !img.orig;
     image_redo();
   }
@@ -6019,11 +6162,11 @@ static void video_bitmap(void) {
   dma_memset16(MEM_OAM, 0, 256);
 }
 
-// Screen saver (main.c runs it): not over the text reader and the picture viewer, where the screen
-// is being looked at without pressing keys.
+// Auto sleep (main.c runs it): in the menu, the text reader and the picture viewer alike, but not
+// while the reader turns the pages by itself.
 unsigned menu_saver_frames(void) {
-  static const uint16_t secs[3] = { 0, 30, 150 };
-  if (ui_saver >= 3 || spop.pop_num == POPUP_TEXT || spop.pop_num == POPUP_IMAGE)
+  static const uint16_t secs[3] = { 0, 60, 300 };
+  if (ui_saver >= 3 || (spop.pop_num == POPUP_TEXT && txt_auto))
     return 0;
   return secs[ui_saver] * 60U;
 }
@@ -6034,7 +6177,10 @@ void menu_saver_begin(void) {
 }
 
 void menu_saver_end(void) {
-  // The animation used both mode 4 pages (and the palette's first entries, main.c restores them)
+  // The animation used both mode 4 pages (and the palette's first entries, main.c restores them):
+  // the reader and the viewer draw their pages anew too
+  img_fkey[0] = img_fkey[1] = 0;
+  cv.ok = false;
   if (tilemode)
     video_tiles();
   else

@@ -154,6 +154,7 @@ void load_ingame_menu(
   igm->scratch_space_size = total_size - (menu_size + fontsz + cheats);
   igm->menu_has_rtc_support = rtc_patches;    // Using RTC patches
   igm->savefile_backups = backup_sram_default;// Backup count
+  igm->sleep_frames = ui_saver == 1 ? 60 * 60 : ui_saver == 2 ? 300 * 60 : ~0U;   // Auto sleep
   for (unsigned i = 0; i < sizeof(igm->menu_palette) / sizeof(igm->menu_palette[0]); i++)
     igm->menu_palette[i] = MEM_PALETTE[ING_PALETTE_BASE + i];
 
@@ -179,7 +180,7 @@ void load_ingame_menu(
   }
   memcpy32(igm->guide_file, guide, sizeof(igm->guide_file));
 
-  set_fiq_r8(0);                              // Play time counter (counted by the in-game menu)
+  set_fiq_r8(0);                              // Play time and auto sleep counters (in-game menu)
 
   set_supercard_mode(MAPPED_SDRAM, true, true);
 }

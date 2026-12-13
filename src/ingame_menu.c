@@ -56,6 +56,8 @@ extern char savefile_pattern[256];
 extern char savestate_pattern[256];
 extern char guide_file[256];                     // Text guide (.txt next to the ROM)
 uint32_t fiq_frames_swap(uint32_t keep);         // Play time counter (V-blanks), see ingame.S
+extern uint32_t ingame_sleep_frames;             // Auto sleep: V-blanks without a key (~0: never)
+uint32_t fiq_idle_take(void);                    // Auto sleep counter (V-blanks without a key)
 static uint32_t play_secs;                       // Play time of the game (seconds)
 
 void reset_game();
@@ -1959,6 +1961,26 @@ static void wait_frame(void) {
   while (REG_VCOUNT == 160);
 }
 
+// Screen off and BIOS Stop until the keypad interrupt (keycnt) wakes it up
+static void stop_until(uint16_t keycnt) {
+  const uint16_t dispcnt = REG_DISPCNT, ie = REG_IE, ime = REG_IME, keycnt0 = REG_KEYCNT_;
+  REG_IME = 0;
+  REG_DISPCNT = dispcnt | 0x80;                  // Forced blank before stopping
+  REG_KEYCNT_ = keycnt;
+  REG_IE = 0x1000;
+  REG_IF = 0x1000;
+  __asm__ volatile ("swi 0x03" ::: "r0", "r1", "r2", "r3", "memory");     // BIOS Stop
+  REG_IF = 0x1000;
+  REG_KEYCNT_ = keycnt0;
+  REG_IE = ie;
+  REG_DISPCNT = dispcnt;
+  REG_IME = ime;
+
+  // The game must not see the wake up keys
+  while (~REG_KEYINPUT & KEYS_ALL)
+    wait_frame();
+}
+
 bool action_sleep() {
   // Message on the frame on screen (and no selection bar), then wait a moment and for all the
   // keys to be released (a held key could wake it up right away)
@@ -1970,22 +1992,7 @@ bool action_sleep() {
   for (unsigned f = 0; f < 60 || (~REG_KEYINPUT & KEYS_ALL); f++)
     wait_frame();
 
-  const uint16_t dispcnt = REG_DISPCNT, ie = REG_IE, ime = REG_IME, keycnt = REG_KEYCNT_;
-  REG_IME = 0;
-  REG_DISPCNT = dispcnt | 0x80;                  // Forced blank before stopping
-  REG_KEYCNT_ = 0xC000 | WAKE_KEYS;              // Keypad IRQ when all of them are held
-  REG_IE = 0x1000;
-  REG_IF = 0x1000;
-  __asm__ volatile ("swi 0x03" ::: "r0", "r1", "r2", "r3", "memory");     // BIOS Stop
-  REG_IF = 0x1000;
-  REG_KEYCNT_ = keycnt;
-  REG_IE = ie;
-  REG_DISPCNT = dispcnt;
-  REG_IME = ime;
-
-  // The game must not see the wake up keys
-  while (~REG_KEYINPUT & KEYS_ALL)
-    wait_frame();
+  stop_until(0xC000 | WAKE_KEYS);                // Keypad IRQ when all of them are held
   return true;                                   // Back to the game
 }
 
@@ -2338,6 +2345,9 @@ void setup_video_frame() {
 }
 
 void ingame_menu_blocked(uint32_t *use_cheats_hook) {
+  // (auto sleep while a save is being written: not now, back to the game, it tries again later)
+  if (fiq_idle_take() >= ingame_sleep_frames)
+    return;
   setup_video_frame();
 
   // Display frame 0 (empty)
@@ -2385,6 +2395,13 @@ void ingame_menu_blocked(uint32_t *use_cheats_hook) {
 
 
 void ingame_menu_loop(uint32_t *use_cheats_hook) {
+  // Auto sleep: no key was down for ingame_sleep_frames V-blanks (the hook entered the menu for
+  // it). The screen goes off right away, any key wakes it up and the game goes on.
+  if (fiq_idle_take() >= ingame_sleep_frames) {
+    stop_until(0x4000 | KEYS_ALL);               // Keypad IRQ when any of them is pressed
+    return;
+  }
+
   setup_video_frame();
 
   unsigned framen = 0;

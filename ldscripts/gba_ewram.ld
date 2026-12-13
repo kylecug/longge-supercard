@@ -196,6 +196,31 @@ SECTIONS
     ASSERT(__IWRAM_END__ <= __STACK_START__,
            "Not enough free IWRAM for stack")
 
+    /*
+     * Picture viewer overlay: runs from IWRAM right after the IWRAM sections, in the deepest part
+     * of the user stack (that is only that deep in the file browser). It is not copied at boot:
+     * the picture viewer copies it in before decoding (ovl_img_load), and its work area (the JPEG
+     * decoder pool, row buffers) follows it. The stack while decoding stays well above it.
+     */
+
+    .ovlimg __IWRAM_END__ : ALIGN(4)
+    {
+        __OVL_IMG_START__ = .;
+        *(.ovlimg_code)
+        *(.ovlimg_rodata)
+        . = ALIGN(4);
+        __OVL_IMG_END__ = .;
+    } AT > EWRAM
+
+    __OVL_IMG_SIZE__ = __OVL_IMG_END__ - __OVL_IMG_START__;
+    __OVL_IMG_LMA__ = LOADADDR(.ovlimg);
+    /* (the deepest stack while decoding is near 0x030076A0, this keeps about 1.9KB clear of it) */
+    __OVL_IMG_WORK__ = __OVL_IMG_END__;
+    __OVL_IMG_WORK_END__ = 0x03006F00;
+
+    ASSERT(__OVL_IMG_WORK_END__ - __OVL_IMG_WORK__ >= 0x1600,
+           "Picture viewer overlay too big (its work area would meet the stack)")
+
     /* Calculate real size of the user stack */
 
     __STACK_USR_SIZE__ = __STACK_USR_END__ - __IWRAM_END__;
