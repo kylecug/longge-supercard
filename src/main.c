@@ -28,6 +28,7 @@
 #include "common.h"
 #include "fatfs/ff.h"
 #include "flash.h"
+#include "compiler.h"
 
 // Global variables
 FATFS sdfs;          // FatFS mounted filesystem
@@ -356,7 +357,7 @@ void auto_sleep_run(void) {
     MEM_PALETTE[i] = pal[i];
 }
 
-static int main_gba() {
+SIZE_OPT static int main_gba() {
   bool use_defaults = defaults_key_held();
 
   // Setup (if enabled) the SIO in UART mode so we can log stuff.

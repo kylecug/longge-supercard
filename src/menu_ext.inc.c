@@ -352,7 +352,7 @@ static void stats_nameline(const char *line, void *arg) {
     stats_name(rec, &line[9]);
 }
 
-static void stats_build(void) {
+SIZE_OPT static void stats_build(void) {
   show_loading();
   const unsigned n = playtime_read_all(stw->key, stw->secs, XLIST_MAX);
   unsigned cnt = 0;

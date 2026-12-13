@@ -224,7 +224,7 @@ unsigned preload_gba_rom(const char *fn, uint32_t fs, t_rom_header *romh) {
 }
 
 NOINLINE
-unsigned load_gba_rom(
+SIZE_OPT unsigned load_gba_rom(
   const char *fn, uint32_t fs,
   const char *savefn,
   const t_patch *ptch,
@@ -383,7 +383,7 @@ unsigned load_gba_rom(
 
 // Flashes a game to NOR patching it as necessary. This includes DirSav as well as IGM.
 NOINLINE
-unsigned flash_gba_nor(
+SIZE_OPT unsigned flash_gba_nor(
   const char *fn, uint32_t fs,
   const t_rom_header *rom_header,
   const t_patch *ptch,

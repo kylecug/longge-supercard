@@ -1073,7 +1073,7 @@ OVL_IMG_CODE JRESULT jd_mcu_output(
 #define LDB_WORD(ptr)       (uint16_t)(((uint16_t)*((uint8_t*)(ptr))<<8)|(uint16_t)*(uint8_t*)((ptr)+1))
 
 
-JRESULT jd_prepare(
+SIZE_OPT JRESULT jd_prepare(
     JDEC * jd,              /* Blank decompressor object */
     size_t (*infunc)(JDEC *, uint8_t *, size_t), /* JPEG stream input function */
     void * pool,            /* Working buffer for the decompression session */

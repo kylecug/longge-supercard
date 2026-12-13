@@ -843,7 +843,7 @@ static bool loadrom_progress_abort(unsigned done, unsigned total) {
 }
 
 
-bool generate_patches_progress(const char *fn, unsigned fs) {
+SIZE_OPT bool generate_patches_progress(const char *fn, unsigned fs) {
   // Open ROM and load it in the SDRAM. We load it in 4MB chunks. Not ideal but
   // we want to preserve the data loaded in the SDRAM (ie. fonts).
   FIL fd;
@@ -3375,7 +3375,7 @@ static void set_sync_selector() {
 
 // Fills the texts of a row of the settings window.
 // Returns 0 for a regular row, 1 for a section title, 2 for the save button.
-static int settings_row(unsigned idx, const char **label, const char **value, char *vb, unsigned vbsz) {
+SIZE_OPT static int settings_row(unsigned idx, const char **label, const char **value, char *vb, unsigned vbsz) {
   *value = NULL;
   *label = "";
   switch (idx) {
@@ -3675,7 +3675,7 @@ static void sys_rows_scrollbar(volatile uint8_t *frame, unsigned total) {
 }
 
 // Rows of a settings group (the UI group has more rows than fit, the rows scroll).
-static void render_sys_settings(volatile uint8_t *frame, unsigned grp) {
+SIZE_OPT static void render_sys_settings(volatile uint8_t *frame, unsigned grp) {
   const unsigned total = set_group_len(grp) + 1;
   const char *labels[SET_ROWS_MAX], *values[SET_ROWS_MAX];
   char vbs[SET_ROWS_MAX][48];
@@ -3847,7 +3847,7 @@ SIZE_OPT static void render_sys_tools(volatile uint8_t *frame) {
 // The START window: tabs on top (L/R switch them), the content of the tab below. The current tab
 // has the color of the page below (it opens into it, like the tabs of a folder). The window slides
 // up when it opens and down when it closes, and the highlights glide.
-void render_system(volatile uint8_t *frame) {
+SIZE_OPT void render_system(volatile uint8_t *frame) {
   anim_to(&win_slide, spop.pop_num == POPUP_SYSTEM ? 0 : SYS_WIN_H * 16);
   anim_step(&win_slide);
   sys_dy = win_slide.cur / 16;
@@ -6748,7 +6748,7 @@ static bool fw_program(unsigned off, unsigned size) {
 // Five steps: read the file to the SDRAM, check it, erase, write (the header goes last, so a cut
 // write leaves no valid header) and verify. With the rescue loader in the flash and in the image,
 // only the main firmware (from 128KiB on) is erased and written: the loader stays.
-void start_flash_update(const char *fn, unsigned fwsize, bool validate_superfw) {
+SIZE_OPT void start_flash_update(const char *fn, unsigned fwsize, bool validate_superfw) {
   FIL fd;
   FRESULT res = f_open(&fd, fn, FA_READ);
   if (res != FR_OK) {
@@ -8117,7 +8117,7 @@ SIZE_OPT static void keypress_txt_menu(bool up, bool down, bool left, bool right
   }
 }
 
-static void keypress_popup_text(unsigned newkeys) {
+SIZE_OPT static void keypress_popup_text(unsigned newkeys) {
   // Physical key for page up/down/left/right, per turn
   static const uint16_t dirs[4][4] = {
     { KEY_BUTTUP,    KEY_BUTTDOWN,  KEY_BUTTLEFT,  KEY_BUTTRIGHT },

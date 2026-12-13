@@ -35,4 +35,7 @@
 #endif
 
 #define NOINLINE __attribute__((noinline))
+#ifndef SIZE_OPT
+#define SIZE_OPT __attribute__((optimize("Os")))   // Cold code: smaller rather than faster
+#endif
 #define EXTERNAL __attribute__((used, externally_visible))
