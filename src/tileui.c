@@ -81,9 +81,21 @@ typedef struct {
 #define TL_STRBYTES   2048
 #define TL_COLWORDS   3072
 
-static t_tcmd cmds[TL_NCMDS] __attribute__((section(".ewram")));
-static char strarena[TL_STRBYTES] __attribute__((section(".ewram")));
-static uint16_t colarena[TL_COLWORDS] __attribute__((section(".ewram")));
+// The commands of a frame. They are only used in tile mode: the picture viewer (bitmap mode) borrows
+// the same memory as the work area of its JPEG decoder (tl_work()).
+static struct {
+  t_tcmd cmds[TL_NCMDS];
+  char strarena[TL_STRBYTES];
+  uint16_t colarena[TL_COLWORDS];
+} tlw __attribute__((aligned(4), section(".ewram")));
+#define cmds      tlw.cmds
+#define strarena  tlw.strarena
+#define colarena  tlw.colarena
+
+void *tl_work(unsigned *size) {
+  *size = sizeof(tlw);
+  return &tlw;
+}
 static unsigned ncmds, strused, colused;
 static unsigned curlayer = TL_PAGE;
 static int xcl = 0, xcr = SCREEN_W;   // tl_xform(): clip of the next commands

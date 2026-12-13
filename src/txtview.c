@@ -9,6 +9,7 @@
 #include "utf_util.h"
 #include "fonts/font_render.h"
 #include "fatfs/ff.h"
+#include "nanoprintf.h"
 
 #define TXTPOS_FILE      "/.superfw/txtpos.bin"
 #define TXTPOS_COUNT     64
@@ -355,4 +356,69 @@ uint32_t playtime_add(uint32_t key, uint32_t secs) {
     f_write(&fd, &rec, sizeof(rec), &wr);
   f_close(&fd);
   return rec.secs;
+}
+
+// Reads the whole play time table (for the ranking). Returns the number of records.
+unsigned playtime_read_all(uint32_t *keys, uint32_t *secs, unsigned max) {
+  FIL fd;
+  if (FR_OK != f_open(&fd, PLAYTIME_FILE, FA_READ))
+    return 0;
+  t_playtime buf[PLAYTIME_CHUNK];
+  unsigned n = 0;
+  while (n < max) {
+    UINT rd = 0;
+    if (FR_OK != f_read(&fd, buf, sizeof(buf), &rd) || rd < sizeof(t_playtime))
+      break;
+    const unsigned cnt = rd / sizeof(t_playtime);
+    for (unsigned i = 0; i < cnt && n < max; i++, n++) {
+      keys[n] = buf[i].key;
+      secs[n] = buf[i].secs;
+    }
+    if (rd < sizeof(buf))
+      break;
+  }
+  f_close(&fd);
+  return n;
+}
+
+// Names of the games for the ranking (the table only keeps hashes): "%08x path" lines, one per
+// game, added when a game is launched.
+#define PLAYNAMES_FILE   "/.superfw/playnames.txt"
+#define PLAYNAMES_MAX    (96 * 1024)
+
+void playname_note(const char *romfn) {
+  char key[10];
+  npf_snprintf(key, sizeof(key), "%08lx ", (unsigned long)playtime_key(romfn));
+  FIL fd;
+  if (FR_OK != f_open(&fd, PLAYNAMES_FILE, FA_READ | FA_WRITE | FA_OPEN_ALWAYS))
+    return;
+  // Look for the key at the start of a line
+  char buf[128];
+  unsigned col = 0, match = 0;
+  bool found = false;
+  UINT rd;
+  while (!found && FR_OK == f_read(&fd, buf, sizeof(buf), &rd) && rd) {
+    for (unsigned i = 0; i < rd; i++) {
+      const char c = buf[i];
+      if (c == '\n') {
+        col = match = 0;
+        continue;
+      }
+      if (col < 9 && match == col && c == key[col])
+        match++;
+      col++;
+      if (match == 9) {
+        found = true;
+        break;
+      }
+    }
+  }
+  if (!found && f_size(&fd) < PLAYNAMES_MAX && FR_OK == f_lseek(&fd, f_size(&fd))) {
+    char line[MAX_FN_LEN + 12];
+    const unsigned l = npf_snprintf(line, sizeof(line), "%s%s\n", key, romfn);
+    UINT wr;
+    if (l < sizeof(line))
+      f_write(&fd, line, l, &wr);
+  }
+  f_close(&fd);
 }

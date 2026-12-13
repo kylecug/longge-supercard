@@ -64,5 +64,7 @@ void txt_cfg_save(uint32_t v);
 uint32_t playtime_key(const char *path);
 uint32_t playtime_get(uint32_t key);
 uint32_t playtime_add(uint32_t key, uint32_t secs);     // Returns the new total
+unsigned playtime_read_all(uint32_t *keys, uint32_t *secs, unsigned max);
+void playname_note(const char *romfn);                    // Remembers the name of the game (ranking)
 
 #endif

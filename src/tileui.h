@@ -82,6 +82,7 @@ extern volatile void *tl_stage_mem;
 
 // Forgets what the VRAM holds (everything is rasterized again), and writes the maps.
 void tl_reset_vram(void);
+void *tl_work(unsigned *size);        // The frame buffers, free while not in tile mode (picture viewer)
 
 #ifdef EMU_SD
 int tl_prof_lines(void);

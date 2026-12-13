@@ -53,10 +53,12 @@ extern bool slowsd;
 
 enum {
   MENUTAB_RECENT,        // Browses recently loaded ROMs (can be disabled / hidden)
+  MENUTAB_FAVS,          // Starred games (and a random pick)
   MENUTAB_ROMBROWSE,     // Browses ROMs and launches games.
   #ifdef SUPPORT_NORGAMES
   MENUTAB_NORBROWSE,     // Browses Flash games and launches them.
   #endif
+  MENUTAB_XLIST,         // Full page lists: play time ranking, save backups (not a tab)
   MENUTAB_SETTINGS,      // Unused as a tab (settings live in a pop-up), kept for icon numbering
   MENUTAB_UILANG,        // Unused (merged into settings), kept for icon numbering
   MENUTAB_TOOLS,         // Tools (advaned menu)
@@ -302,7 +304,7 @@ static unsigned art_gen = 0;
 static struct {
   t_anim sel, scr;      // In list space (entry * row height * 16)
   bool valid;           // False: jump to the targets (page switch, list reloaded)
-} listanim[3];
+} listanim[MENUTAB_SETTINGS];
 
 // First entries reserved for the logo palette.
 #define FG_COLOR         16
@@ -319,7 +321,9 @@ static struct {
 #define FLASH_GO_KEYS          (KEY_BUTTUP|KEY_BUTTL|KEY_BUTTR)
 
 enum {
-  ToolsSDRAMTest = 0,
+  ToolsPlayStats = 0,
+  ToolsSaveBak,
+  ToolsSDRAMTest,
   ToolsSRAMTest,
   ToolsBatteryTest,
   ToolsSDBench,
@@ -434,6 +438,8 @@ enum {
 };
 
 enum {
+  FiMgrFav,         // Star / un-star (files)
+  FiMgrBackups,     // Save backups (GBA ROMs)
   FiMgrDelete,
   FiMgrHide,
 #ifdef SUPPORT_NORGAMES
@@ -611,6 +617,18 @@ _Static_assert (sizeof(t_centry) % 4 == 0, "t_centry must be word-friendly");
 //  - Recently played ROMs table (~64KiB)
 //  - Font data (placed by the bootloader at the 15..16MB range)
 // At the end of the SDRAM, ro-data can be loaded by the loader.
+// Rows of the extra lists (favorites, play time, save backups): name, icon, a right column.
+typedef struct {
+  uint16_t icon;
+  uint16_t name_off;          // Offset of the shown name in path
+  uint32_t aux;               // Per list (play seconds, backup number ...)
+  char path[MAX_FN_LEN];      // Full path (or a label)
+  char right[16];             // Right column text
+} t_xentry;
+_Static_assert (sizeof(t_xentry) % 4 == 0, "t_xentry must be word-friendly");
+#define FAV_MAX     128
+#define XLIST_MAX   512
+
 #define scratch_mem_size (2*1024*1024)
 typedef struct {
   uint8_t scratch[scratch_mem_size];
@@ -626,6 +644,17 @@ typedef struct {
 _Static_assert (sizeof(t_sdram_state) <= 14.5*1024*1024, "scratch SDRAM doesn't exceed 14.5MB");
 
 t_sdram_state *sdr_state = (t_sdram_state*)0x08000000;
+
+// The extra lists live at the end of the scratch area (there is no room left elsewhere). Only a
+// firmware image over 1.5MiB loaded for flashing reaches them (they are reloaded then).
+#define XAREA_SIZE  (512*1024)
+typedef struct {
+  t_xentry favs[FAV_MAX];                              // Favorites
+  t_xentry xl[XLIST_MAX];                              // Rows of the full page list
+  uint32_t xwork[8 * 1024];                            // Work area of the extra lists
+} t_xarea;
+_Static_assert (sizeof(t_xarea) <= XAREA_SIZE, "extra lists area too big");
+#define XA          ((t_xarea*)&sdr_state->scratch[scratch_mem_size - XAREA_SIZE])
 uint8_t *hiscratch = (uint8_t*)ROM_HISCRATCH_U8;
 
 typedef struct {
@@ -2289,7 +2318,7 @@ static unsigned art_pixgen;     // Bumped when art_pix gets a new picture
 
 // While the cover setting is on the panel is always there (so the list does not jump around)
 static inline unsigned art_panel_w(void) {
-  return ui_art ? ART_PANEL_W : 0;
+  return (ui_art && smenu.menu_tab != MENUTAB_XLIST) ? ART_PANEL_W : 0;
 }
 
 static inline unsigned art_make_key(unsigned tab, int idx) {
@@ -2640,13 +2669,17 @@ static void draw_empty_state(volatile uint8_t *frame, const char *line1, const c
 }
 
 // Bottom bar: the key hints, starting at the left.
-static void render_list_footer(volatile uint8_t *frame, unsigned hint_msg) {
+static void render_footer_text(volatile uint8_t *frame, const char *hint) {
   if (tilemode && tl_cur_layer() == TL_PAGE) {
     tl_grad(0, SCREEN_WIDTH, LIST_FOOTER_Y, LIST_FOOTER_Y + 1, TL_NIB_EDGE, 1);
     tl_grad(0, SCREEN_WIDTH, LIST_FOOTER_Y + 1, LIST_FOOTER_Y + LIST_FOOTER_H, TL_NIB_GLOSS, 4);
   } else
     fill_rect(frame, 0, LIST_FOOTER_Y, SCREEN_WIDTH, LIST_FOOTER_H, FG_COLOR);
-  draw_text_ovf(msgs[lang_id][hint_msg], frame, 4, LIST_FOOTER_TXT_Y, SCREEN_WIDTH - 8);
+  draw_text_ovf(hint, frame, 4, LIST_FOOTER_TXT_Y, SCREEN_WIDTH - 8);
+}
+
+static void render_list_footer(volatile uint8_t *frame, unsigned hint_msg) {
+  render_footer_text(frame, msgs[lang_id][hint_msg]);
 }
 
 // Top bar, right of the tabs: some text (path, NOR usage) that gets all the room that is left.
@@ -2930,8 +2963,13 @@ SIZE_OPT void render_gba_load_popup(volatile uint8_t *frame) {
 // the file name and the options.
 #define FM_W        164
 #define FM_L        ((SCREEN_WIDTH - FM_W) / 2)
-#define FM_T        44
+#define FM_T        fm_top()
 #define FM_B(n)     (FM_T + 26 + (n) * CW_ROWH)
+static unsigned filemgr_rows(void);
+static int fav_find(const char *p);
+static unsigned fm_top(void) {
+  return MIN(44, (SCREEN_HEIGHT - 26 - (int)filemgr_rows() * CW_ROWH) / 2);
+}
 
 // Options of the window: "write to NOR" is only for GBA ROMs (the other systems run through emulators
 // loaded from the SD card), "convert to UTF-8" only for .txt files (read from the SD card too).
@@ -2940,6 +2978,11 @@ static unsigned filemgr_list(uint8_t *o) {
   const char *ext = find_extension(e->fname);
   const bool file = !(e->attr & AM_DIR) && ext;
   unsigned n = 0;
+  const bool gba = file && (!strcasecmp(ext, "gba") || !strcasecmp(ext, "agb"));
+  if (file)
+    o[n++] = FiMgrFav;
+  if (gba)
+    o[n++] = FiMgrBackups;
   o[n++] = FiMgrDelete;
   o[n++] = FiMgrHide;
   #ifdef SUPPORT_NORGAMES
@@ -2976,7 +3019,11 @@ SIZE_OPT void render_filemgr(volatile uint8_t *frame) {
     draw_central_text(bn, frame, SCREEN_WIDTH / 2, FM_T + 3);
   fill_rect(frame, FM_L + 6, FM_T + 19, FM_W - 12, 2, FG_COLOR);
 
+  char path[MAX_FN_LEN];
+  npf_snprintf(path, sizeof(path), "%s%s", smenu.browser.cpath, e->fname);
   const uint16_t opts[FiMgrCNT] = {
+    [FiMgrFav] = fav_find(path) >= 0 ? MSG_FAV_DEL : MSG_FAV_ADD,
+    [FiMgrBackups] = MSG_FMGR_BACKUPS,
     [FiMgrDelete] = MSG_FMGR_DEL,
     [FiMgrHide] = (e->attr & AM_HID) ? MSG_FMGR_UNHIDE : MSG_FMGR_HIDE,
     #ifdef SUPPORT_NORGAMES
@@ -3546,6 +3593,12 @@ SIZE_OPT static void render_sys_info(volatile uint8_t *frame) {
                        CW_RIGHT - SYS_LEFT - 12, &smenu.anim_state);
 }
 
+// (the first two are the fork's, the others keep the order of their messages)
+static unsigned tools_msg(unsigned i) {
+  return i == ToolsPlayStats ? MSG_TOOLS_STATS : i == ToolsSaveBak ? MSG_TOOLS_SAVBAK :
+         MSG_TOOLS0_SDRAM + i - ToolsSDRAMTest;
+}
+
 SIZE_OPT static void render_sys_tools(volatile uint8_t *frame) {
   int first, frac;
   sys_rows_anim(SysTabTools, smenu.tools.selector, ToolsMAX, &first, &frac);
@@ -3555,7 +3608,7 @@ SIZE_OPT static void render_sys_tools(volatile uint8_t *frame) {
     fill_rect(frame, SYS_LEFT + 2, SW_ROW0Y + sys_dy + k * CW_ROWH - frac, CW_ROWW, CW_ROWH - 2, BG_COLOR);
   sys_highlight_draw(frame);
   for (int k = 0; k <= CW_ROWS && first + k < ToolsMAX; k++)
-    sys_row_text(frame, SW_ROW0Y + k * CW_ROWH - frac, msgs[lang_id][MSG_TOOLS0_SDRAM + first + k], NULL, 0);
+    sys_row_text(frame, SW_ROW0Y + k * CW_ROWH - frac, msgs[lang_id][tools_msg(first + k)], NULL, 0);
   sys_rows_clip(false);
   sys_rows_scrollbar(frame, ToolsMAX);
 
@@ -3633,6 +3686,7 @@ void render_system(volatile uint8_t *frame) {
 // Tabs that L/R cycle through. Settings, tools and info live in the START menu.
 static const uint8_t game_tabs[] = {
   MENUTAB_RECENT,
+  MENUTAB_FAVS,
   MENUTAB_ROMBROWSE,
   #ifdef SUPPORT_NORGAMES
   MENUTAB_NORBROWSE,
@@ -3642,6 +3696,7 @@ static const uint8_t game_tabs[] = {
 
 static const uint16_t game_tab_names[] = {
   MSG_TAB_RECENT,
+  MSG_TAB_FAVS,
   MSG_TAB_BROWSE,
   #ifdef SUPPORT_NORGAMES
   MSG_TAB_NOR,
@@ -3649,8 +3704,17 @@ static const uint16_t game_tab_names[] = {
 };
 
 // Text tabs on the top bar, the current one is highlighted.
+static const char *xl_title(void);
 static void render_tabbar(volatile uint8_t *frame) {
   unsigned x = 4;
+  if (smenu.menu_tab == MENUTAB_XLIST) {        // A full page list: its title instead of the tabs
+    const char *t = xl_title();
+    const unsigned tw = (MIN(font_width(t), 150U) + 8 + 1) & ~1U;
+    round_fill(frame, x, 2, tw, 14, BG_COLOR, true);
+    draw_text_ovf(t, frame, x + 4, 0, tw - 4);
+    tabbar_end = x + tw + 2;
+    return;
+  }
   for (unsigned i = 0; i < game_tab_cnt; i++) {
     const char *t = msgs[lang_id][game_tab_names[i]];
     const unsigned tw = (font_width(t) + 8 + 1) & ~1U;
@@ -3958,6 +4022,8 @@ static int art_save_type(const char *code, uint8_t ver) {
   return found ? pt.save_mode : -1;
 }
 
+#include "menu_ext.inc.c"
+
 // Looks up the information and picture of the selected entry of the current list.
 static void art_lookup(void) {
   art.loaded = art.isfile = art.hascode = false;
@@ -3967,6 +4033,23 @@ static void art_lookup(void) {
   art.label[0] = 0;
 
   switch (smenu.menu_tab) {
+  case MENUTAB_FAVS: {
+    const char *p = fav_sel_path();
+    if (!p)
+      return;
+    art.isfile = true;
+    art.play = playtime_get(playtime_key(p));
+    uint8_t ver;
+    if (art_read_header(p, art.code, &ver, &art.size)) {
+      art.code[4] = 0;
+      art.hascode = true;
+      art.save = art_save_type(art.code, ver);
+      art.loaded = art_load_file(art.code);
+    }
+    if (!art.loaded)
+      art_load_fallback(p, false);
+    return;
+  }
   case MENUTAB_RECENT: {
     const int sel = smenu.recent.selector;
     if (sel < 0 || sel >= (int)smenu.recent.maxentries)
@@ -4044,6 +4127,7 @@ static void art_lookup(void) {
 static bool art_tab_selection(unsigned *key) {
   switch (smenu.menu_tab) {
   case MENUTAB_RECENT:    *key = art_make_key(MENUTAB_RECENT, smenu.recent.selector);   return true;
+  case MENUTAB_FAVS:      *key = art_make_key(MENUTAB_FAVS, favm.selector);             return true;
   case MENUTAB_ROMBROWSE: *key = art_make_key(MENUTAB_ROMBROWSE, smenu.browser.selector); return true;
   #ifdef SUPPORT_NORGAMES
   case MENUTAB_NORBROWSE: *key = art_make_key(MENUTAB_NORBROWSE, smenu.fbrowser.selector); return true;
@@ -4101,7 +4185,7 @@ bool menu_background(void) {
   // Nor while the list still moves (a tab or folder slide, the scroll after a page turn): reading
   // the card stops the menu for a moment, on real cards long enough to see the animation stall
   const unsigned t = smenu.menu_tab;
-  if (list_dx || (t < 3 && (listanim[t].sel.cur != listanim[t].sel.tgt ||
+  if (list_dx || (t < MENUTAB_SETTINGS && (listanim[t].sel.cur != listanim[t].sel.tgt ||
                             listanim[t].scr.cur != listanim[t].scr.tgt)))
     art.since = frame_count;
   if (art.resolved || frame_count - art.since < ART_DELAY_FRAMES)
@@ -4927,7 +5011,6 @@ static struct {
   uint16_t row16[240];
   uint8_t row8[240];
   unsigned jpos;
-  uint8_t pool[9000] __attribute__((aligned(4)));     // TJpgDec work area
 } img __attribute__((aligned(4), section(".ewram")));
 
 static inline unsigned ib(unsigned o) { return TXT_BUF[o]; }
@@ -5042,7 +5125,9 @@ static int jd_out(JDEC *jd, void *bm, JRECT *r) {
 SIZE_OPT static bool img_jpeg(void) {
   JDEC jd;
   img.jpos = 0;
-  if (JDR_OK != jd_prepare(&jd, jd_in, img.pool, sizeof(img.pool), NULL))
+  unsigned poolsz;
+  void *pool = tl_work(&poolsz);        // (TJpgDec work area: the picture viewer is not in tile mode)
+  if (tilemode || JDR_OK != jd_prepare(&jd, jd_in, pool, poolsz, NULL))
     return false;
   const unsigned d = img_scale(jd.width, jd.height, true);
   unsigned s = 0;
@@ -5734,10 +5819,12 @@ static void menu_render_tiles(unsigned fcnt) {
   tl_grad(0, SCREEN_WIDTH, 16, SCREEN_HEIGHT, TL_NIB_BGGRAD, 5);        // Soft background gradient
   static const t_mrender_fn renderfns[] = {
     render_recent,
+    render_favs,
     render_browser,
     #ifdef SUPPORT_NORGAMES
     render_flashbrowser,
     #endif
+    render_xlist,
   };
   #ifdef EMU_SD
   const int pt0 = tl_prof_lines();
@@ -5890,10 +5977,12 @@ void menu_render(unsigned fcnt) {
   } else {
     static const t_mrender_fn renderfns[] = {
       render_recent,
+      render_favs,
       render_browser,
       #ifdef SUPPORT_NORGAMES
       render_flashbrowser,
       #endif
+      render_xlist,
     };
     renderfns[smenu.menu_tab](frame);
     smenu.anim_state += fcnt * animspd_lut[anim_speed];
@@ -6084,6 +6173,7 @@ void menu_init(int sram_testres) {
 
   // Load recent ROMs (we could disable this for speed)
   recent_reload();
+  fav_load();
 
   reload_theme(menu_theme);
 
@@ -6186,6 +6276,8 @@ void start_flash_update(const char *fn, unsigned fwsize, bool validate_superfw) 
       // Copy (ensure aligned copy!)
       dma_memcpy32(&sdr_state->scratch[i], tmp, 1024);
     }
+    if (fwsize > scratch_mem_size - XAREA_SIZE)
+      xarea_lost();
     spop.p.update.curr_state = FlashingChecking;
     menu_render(1); menu_flip();
 
@@ -6404,6 +6496,8 @@ SIZE_OPT static void keypress_popup_loadgba(unsigned newkeys) {
       // Insert the ROM into the recent list (or move it around). Flush to disk!
       if (recent_menu)
         insert_recent_flush(spop.p.load.i.romfn, FLAG_RECENT_SD);
+        if (spop.p.load.i.ingame_menu_enabled)
+          playname_note(spop.p.load.i.romfn);     // (names for the play time ranking)
 
       // Honor load.patch_type.
       const t_patch *p = get_game_patch(&spop.p.load.i);
@@ -6567,7 +6661,7 @@ SIZE_OPT static void keypress_popup_norwrite(unsigned newkeys) {
                                       info->use_dsaving, info->ingame_menu_enabled,
                                       info->rtc_patch_enabled,
                                       ne.blkmap, loadrom_progress,
-                                      sdr_state->scratch, scratch_mem_size);
+                                      sdr_state->scratch, scratch_mem_size - XAREA_SIZE);
         if (errc)
           spop.alert_msg = msgs[lang_id][errc == ERR_LOAD_BADROM ? MSG_ERR_READ : MSG_ERR_NORUPD];
         else {
@@ -6788,7 +6882,19 @@ SIZE_OPT static void keypress_popup_filemgr(unsigned newkeys) {
 
   if (newkeys & KEY_BUTTA) {
     t_centry *e = sdr_state->filefilter[smenu.browser.selector];
+    char fpath[MAX_FN_LEN];
+    npf_snprintf(fpath, sizeof(fpath), "%s%s", smenu.browser.cpath, e->fname);
     switch (filemgr_opt(spop.selector)) {
+    case FiMgrFav:
+      spop.pop_num = POPUP_NONE;
+      fav_toggle(fpath);
+      break;
+    case FiMgrBackups: {
+      char templ[MAX_FN_LEN];
+      bak_template(fpath, templ);
+      bak_open(templ, false);
+      }
+      break;
     case FiMgrDelete:
       {
         void remove_file_action(bool confirm) {
@@ -7177,6 +7283,10 @@ SIZE_OPT static void keypress_menu_tools(unsigned newkeys) {
     smenu.tools.selector = smenu.tools.selector + 1 < ToolsMAX ? smenu.tools.selector + 1 : 0;
 
   if (newkeys & KEY_BUTTA) {
+    if (smenu.tools.selector == ToolsPlayStats)
+      tools_open_stats();
+    else if (smenu.tools.selector == ToolsSaveBak)
+      tools_open_bakgames();
     if (smenu.tools.selector == ToolsSDRAMTest) {
       // Performs a test on the SRAM/SDRAM, ensure they are fine.
       set_supercard_mode(MAPPED_SDRAM, true, false);
@@ -7574,7 +7684,7 @@ static void menu_keypress_inner(unsigned newkeys) {
     }
   } else {
     // L/R cycles through the game tabs, START opens the system menu.
-    if (newkeys & (KEY_BUTTL | KEY_BUTTR)) {
+    if ((newkeys & (KEY_BUTTL | KEY_BUTTR)) && smenu.menu_tab != MENUTAB_XLIST) {
       unsigned cur = 0;
       for (unsigned i = 0; i < game_tab_cnt; i++)
         if (game_tabs[i] == smenu.menu_tab)
@@ -7606,10 +7716,12 @@ static void menu_keypress_inner(unsigned newkeys) {
 
     const t_mkeyupd_fn keyfns[] = {
       keypress_menu_recent,
+      keypress_menu_favs,
       keypress_menu_browse,
       #ifdef SUPPORT_NORGAMES
       keypress_menu_norbrowse,
       #endif
+      keypress_menu_xlist,
     };
     // Do not handle the key that just opened a pop-up in the page below.
     if (!spop.pop_num)

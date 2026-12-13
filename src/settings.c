@@ -116,7 +116,7 @@ uint8_t save_path_default = SaveSavegameDir;
 uint8_t save_path_nor_default = SaveSavegameDir;
 uint8_t state_path_default = StateSavestateDir;
 
-uint8_t backup_sram_default = 0;  // Number of older SRAM save to keep as backup
+uint8_t backup_sram_default = 3;  // Number of older SRAM save to keep as backup (fork: 3, was 0)
 
 uint8_t hotkey_combo = 0;  // Hotkey Combo number
 uint8_t enable_cheats = 0; // By default cheats are disabled (it's slightly faster)
