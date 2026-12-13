@@ -227,8 +227,61 @@ static bool anim_wait(unsigned n, bool saver) {
   return false;
 }
 
-// Boot logo, or (saver) the one before the auto sleep: then any key ends it right away (true).
-static bool boot_logo_anim(bool saver) {
+// The boot and the auto sleep sounds (tools/longge/sound.py): 8-bit samples at 13379 Hz played
+// on DirectSound A (timer 0 paces the FIFO, DMA 1 fills it, timer 1 counts the samples played).
+// The samples live with the other assets (SDRAM): the sound has to end before the SD interface
+// is turned on again. The sound registers are restored afterwards (the menu sounds use them).
+#define LSND_PAD    2048                  // Silence after the samples (the stop may come late)
+#define REG_DMA1SAD_W  (*((volatile uint32_t *) 0x040000BC))
+#define REG_DMA1DAD_W  (*((volatile uint32_t *) 0x040000C0))
+#define REG_DMA1CNT_W  (*((volatile uint16_t *) 0x040000C6))
+#define REG_TM0D_W     (*((volatile uint16_t *) 0x04000100))
+#define REG_TM0CNT_W   (*((volatile uint16_t *) 0x04000102))
+#define REG_TM1D_W     (*((volatile uint16_t *) 0x04000104))
+#define REG_TM1CNT_W   (*((volatile uint16_t *) 0x04000106))
+static unsigned lsnd_len;                 // Samples of the sound playing, 0: none
+static uint16_t lsnd_saved[3];
+
+static void lsnd_start(const char *vf) {
+  const void *p = get_vfile_ptr(vf);
+  const int sz = get_vfile_size(vf);
+  if (!p || sz <= LSND_PAD)
+    return;
+  lsnd_saved[0] = REG_SOUNDCNT_X;
+  lsnd_saved[1] = REG_SOUNDCNT_L;
+  lsnd_saved[2] = REG_SOUNDCNT_H;
+  REG_SOUNDCNT_X = 0x80;                  // Master enable
+  REG_SOUNDCNT_H = 0x0B06;                // PSG 100%, DMA A 100% on both sides (timer 0), FIFO reset
+  REG_TM0CNT_W = 0;
+  REG_TM1CNT_W = 0;
+  REG_DMA1CNT_W = 0;
+  REG_DMA1SAD_W = (uint32_t)p;
+  REG_DMA1DAD_W = 0x040000A0;             // FIFO A
+  REG_DMA1CNT_W = 0xB640;                 // On, sound FIFO timing, 32 bit, repeat, fixed destination
+  REG_TM1D_W = 0;
+  REG_TM1CNT_W = 0x84;                    // Counts timer 0 overflows (the samples)
+  REG_TM0D_W = 65536 - 1254;              // 16.78MHz / 1254 = 13379 Hz
+  REG_TM0CNT_W = 0x80;
+  lsnd_len = sz - LSND_PAD;
+}
+
+static bool lsnd_playing(void) {
+  return lsnd_len && REG_TM1D_W < lsnd_len;
+}
+
+static void lsnd_stop(void) {
+  if (!lsnd_len)
+    return;
+  REG_TM0CNT_W = 0;
+  REG_TM1CNT_W = 0;
+  REG_DMA1CNT_W = 0;
+  REG_SOUNDCNT_H = lsnd_saved[2] | 0x0800;    // (FIFO reset)
+  REG_SOUNDCNT_L = lsnd_saved[1];
+  REG_SOUNDCNT_X = lsnd_saved[0];
+  lsnd_len = 0;
+}
+
+static bool boot_logo_run(bool saver) {
   char ver[48];
   npf_snprintf(ver, sizeof(ver), FW_VERSION_FMT, FW_VERSION_ARGS);
   const unsigned vw = font_width(ver);
@@ -256,6 +309,8 @@ static bool boot_logo_anim(bool saver) {
   volatile uint16_t *tm3d = (volatile uint16_t*)0x0400010C, *tm3c = (volatile uint16_t*)0x0400010E;
   *tm3c = 0; *tm3d = 0; *tm3c = 0x83;
   uint16_t tflip = *tm3d;
+  if (!saver || ui_sound)
+    lsnd_start(saver ? "SNDS" : "SNDB");
   for (unsigned f = 0; f < n; f++) {
     if (skip)
       f = n - 1;                  // Straight to the last frame
@@ -271,6 +326,8 @@ static bool boot_logo_anim(bool saver) {
     tflip = *tm3d;
     shown = pg;
     skip |= (~REG_KEYINPUT & 0x3FF & ~keys0) != 0;
+    if (skip)
+      lsnd_stop();
     if (skip && saver) {
       *tm3c = 0;
       return true;
@@ -301,6 +358,16 @@ static bool boot_logo_anim(bool saver) {
   // Half a second with the whole logo (it also stays during the SD card setup), before the auto
   // sleep a second and a half
   return !skip && anim_wait(saver ? 90 : 30, saver);
+}
+
+// Boot logo, or (saver) the one before the auto sleep: then any key ends it right away (true).
+// With its sound: at boot the logo stays until the sound ends (a key cuts both short).
+static bool boot_logo_anim(bool saver) {
+  const bool r = boot_logo_run(saver);
+  while (!saver && lsnd_playing() && !(~REG_KEYINPUT & 0x3FF))
+    wait_vblanks(1);
+  lsnd_stop();
+  return r;
 }
 
 // Auto sleep: the boot animation once, then the console goes to sleep (BIOS Stop: CPU, screen and

@@ -322,8 +322,25 @@ _main_end:
   @ Go ahead and copy assets to SDRAM locations.
   ldr r0, =assets_start
   mov r1, $ASSETS_ADDR
-  mov r2, $((assets_end - assets_start + 2047) / 2048)
+  ldr r2, =assets_end
+  sub r2, r2, r0
+  add r2, r2, $2048
+  sub r2, r2, $1
+  lsr r2, r2, $11                      @ Number of 2KiB chunks
   bl sdram_copy
+  #if defined(BUNDLE_SOUNDS)
+    ldr r0, =assets_start
+    ldr r1, =assets_end
+    sub r1, r1, r0
+    add r1, r1, $ASSETS_ADDR           @ Right after the first block
+    ldr r0, =assets2_start
+    ldr r2, =assets2_end
+    sub r2, r2, r0
+    add r2, r2, $2048
+  sub r2, r2, $1
+    lsr r2, r2, $11
+    bl sdram_copy
+  #endif
 
   @ Now we can proceed to unpack the firmware to EWRAM
   mov r0, r12
@@ -678,6 +695,7 @@ font_start:
   .balign 4
 font_end:
 
+.balign 2048
 assets_start:
   #ifdef BUNDLE_GBC_EMULATOR
   .ascii "GCEM"                                        @ GB/C emulator (GoombaColor)
@@ -773,8 +791,18 @@ assets_start:
   .balign 4
   #endif
 
+#if defined(BUNDLE_SOUNDS)
+  @ More assets follow after the NOR payloads (assets2_start). Pad this block
+  @ to a 2KiB boundary so the second block lands right after it in SDRAM.
+  .ascii "PAD_"
+  .word (assets_pad_end - assets_pad_start)
+  assets_pad_start:
+  .balign 2048
+  assets_pad_end:
+#else
   .word 0               @ End of asset list
   .word 0
+#endif
 assets_end:
 
 #if defined(SUPPORT_NORGAMES)
@@ -785,6 +813,29 @@ assets_end:
   // The IGM trampoline handles IRQs and switches to SDRAM-IGM
   .org 0x00198000
   .incbin "ingame_trampoline.payload"
+#endif
+
+#if defined(BUNDLE_SOUNDS)
+  // Second asset block, copied to SDRAM right after the first one.
+  .balign 2048
+assets2_start:
+  .ascii "SNDB"                                        @ Boot sound (tools/longge/sound.py)
+  .word (sndb_end - sndb_start)
+  sndb_start:
+    .incbin "res/longge-boot.snd"
+  sndb_end:
+  .balign 4
+
+  .ascii "SNDS"                                        @ Auto sleep sound (tools/longge/sound.py)
+  .word (snds_end - snds_start)
+  snds_start:
+    .incbin "res/longge-sleep.snd"
+  snds_end:
+  .balign 4
+
+  .word 0               @ End of asset list
+  .word 0
+assets2_end:
 #endif
 
 

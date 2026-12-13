@@ -38,7 +38,7 @@ else ifeq ($(BOARD),sd)
   MAXFSIZE = 512
   FWFLAVOUR = "SD"
 else ifeq ($(BOARD),chis)
-  GLOBAL_DEFINES += -DSUPPORT_NORGAMES -DSUPERCHIS_IO -DFONTS_EXT -DBUNDLE_FONT10
+  GLOBAL_DEFINES += -DSUPPORT_NORGAMES -DSUPERCHIS_IO -DFONTS_EXT -DBUNDLE_FONT10 -DBUNDLE_SOUNDS
   # Second (smaller) font, compressed, picked in the settings (see rom_boot.S)
   BIFONTFILES = res/fonts-ext-10px.pack.comp res/gbk2uni.bin.comp res/pinyin.bin.comp
   BUNDLE_GBC_EMULATOR = 1
@@ -54,7 +54,7 @@ endif
 
 FWBINFILES=firmware.ewram.gba res/patches.db res/fonts.pack
 # Menu graphics and tables bundled as assets (see rom_boot.S), unpacked when needed
-UIASSETS=res/icons.bin.comp res/xmb.bin.comp res/longge.bin
+UIASSETS=res/icons.bin.comp res/xmb.bin.comp res/longge.bin res/longge-boot.snd res/longge-sleep.snd
 
 ifeq ($(ENABLE_DISK_LOGGING),1)
   PAYLOADFLAGS += -DENABLE_DISK_LOGGING

@@ -5242,8 +5242,8 @@ static void render_txt_menu(volatile uint8_t *frame) {
 #define IMG_NPAL      219
 #define IMG_BORDER    239
 #define IMG_PAN1      4                                              // Panning: pixels per frame while a direction is held,
-#define IMG_PAN2      8                                              //  faster after IMG_PANT frames
-#define IMG_PANT      30
+#define IMG_PAN2      8                                              //  speeding up by 2 every IMG_PANT frames
+#define IMG_PANT      24
 #define IMG_OVL       150                                            // Frames the info bar stays
 #define IMG_SL_OUT    8                                              // Frames: the picture slides out
 #define IMG_SL_IN     14                                             // Frames: the next one slides in
@@ -5325,16 +5325,26 @@ static void img_size(unsigned sw, unsigned sh) {
   img.h1 = (img.rot & 1) ? sw : sh;
 }
 
-// A decoded pixel, turned.
-static void img_put(unsigned x, unsigned y, unsigned c) {
-  unsigned nx, ny;
-  switch (img.rot) {
-  case 0:  nx = x; ny = y; break;
-  case 1:  nx = img.sh - 1 - y; ny = x; break;
-  case 2:  nx = img.sw - 1 - x; ny = img.sh - 1 - y; break;
-  default: nx = y; ny = img.sw - 1 - x; break;
+// BMP decoding work area (in the overlay's): the file's palette, then a piece of a row
+#define IMG_BW_PAL    (__OVL_IMG_WORK__)
+#define IMG_BW_BUF_P  (__OVL_IMG_WORK__ + 512)
+#define IMG_BW_BUF    4096
+_Static_assert(512 + IMG_BW_BUF + 4 <= 0x1500, "BMP work area too small");
+
+// n pixels of a BMP row (bytes at s, first pixel at bit b of s[0], pixels pstep = d * bpp bits
+// apart) to BGR555 at q, q + dx, ...
+OVL_IMG_CODE static void img_bmp_px(const uint8_t *s, unsigned b, unsigned n, unsigned bpp,
+                                    unsigned d, const t_bmpinfo *bi, volatile uint16_t *q, int dx) {
+  if (bpp >= 24) {
+    const unsigned ro = bi->ro, go = bi->go, bo = bi->bo, st = d * (bpp / 8);
+    for (; n; n--, s += st, q += dx)
+      *q = (s[ro] >> 3) | (s[go] >> 3) << 5 | (s[bo] >> 3) << 10;
+  } else {
+    const uint16_t *pal = (const uint16_t*)IMG_BW_PAL;
+    const unsigned m = (1U << bpp) - 1, pstep = d * bpp;
+    for (; n; n--, b += pstep, q += dx)
+      *q = pal[(s[b >> 3] >> (8 - bpp - (b & 7))) & m];
   }
-  IMG_RGB[ny * img.w1 + nx] = c;
 }
 
 // BMP to BGR555 in IMG_RGB. Returns false if it is not supported.
@@ -5362,19 +5372,30 @@ SIZE_OPT static bool img_bmp(void) {
   img.w0 = w;
   img.h0 = h;
   img_size((w + d - 1) / d, (h + d - 1) / d);
-  for (unsigned y = 0; y < img.sh; y++) {
+  // A row at a time: its bytes go to IWRAM with DMA (in pieces for very wide ones), then the
+  // overlay turns them into colors straight to their (turned) places
+  uint16_t *pal = (uint16_t*)IMG_BW_PAL;
+  for (unsigned i = 0; i < bi.npal; i++)
+    pal[i] = IMG_SRCPAL[i];
+  const unsigned sw = img.sw, sh = img.sh, w1 = img.w1;
+  const unsigned pstep = d * bpp;                                  // Bits from one pixel to the next
+  const unsigned per = MAX(1U, (IMG_BW_BUF - 8) * 8 / pstep);      // Pixels in a piece
+  for (unsigned y = 0; y < sh; y++) {
     const unsigned sy = y * d, row = bi.top ? sy : h - 1 - sy, base = off + row * stride;
-    for (unsigned x = 0; x < img.sw; x++) {
-      const unsigned sx = x * d;
-      unsigned c;
-      if (bpp == 24 || bpp == 32) {
-        const unsigned o = base + sx * (bpp / 8);
-        c = img_rgb(ib(o + bi.ro), ib(o + bi.go), ib(o + bi.bo));
-      } else {
-        const unsigned bit = sx * bpp, v = ib(base + bit / 8);
-        c = IMG_SRCPAL[(v >> (8 - bpp - (bit & 7))) & ((1U << bpp) - 1)];
-      }
-      img_put(x, y, c);
+    unsigned start;
+    int dx;
+    switch (img.rot) {
+    case 0:  start = y * w1;                  dx = 1;           break;
+    case 1:  start = sh - 1 - y;              dx = w1;          break;
+    case 2:  start = (sh - 1 - y) * w1 + sw - 1; dx = -1;       break;
+    default: start = (sw - 1) * w1 + y;       dx = -(int)w1;    break;
+    }
+    for (unsigned x0 = 0; x0 < sw; x0 += per) {
+      const unsigned n = MIN(per, sw - x0);
+      const unsigned b0 = x0 * pstep / 8, b1 = ((x0 + n - 1) * pstep + bpp + 7) / 8;
+      const unsigned a = (base + b0) & ~1U, sk = (base + b0) & 1;
+      dma_memcpy16(IMG_BW_BUF_P, (const void*)&TXT_BUF[a], (b1 - b0 + sk + 1) / 2);
+      img_bmp_px(IMG_BW_BUF_P + sk, (x0 * pstep) & 7, n, bpp, d, &bi, &IMG_RGB[start + (int)x0 * dx], dx);
     }
   }
   return true;
@@ -5850,15 +5871,27 @@ static bool img_background(void) {
 
 // Original size: a held direction moves the view from the first frame on, steadily (not like the
 // lists, that step once and wait before repeating), and faster after a moment.
+// The step follows the video frames that went by (not the renders, that a key event can add), so
+// the speed stays even, and it grows in small steps.
 static unsigned img_held;        // Frames a direction has been held
+static unsigned img_held_fc;     // frame_count at the last step
+static bool img_panning(void) {
+  return spop.pop_num == POPUP_IMAGE && img.p8 && !img.sph && !spop.qpop.message && !spop.alert_msg;
+}
 static void img_pan_held(void) {
   const unsigned k = curr_pressed_keys() & (KEY_BUTTUP | KEY_BUTTDOWN | KEY_BUTTLEFT | KEY_BUTTRIGHT);
-  if (!k || img.sph || spop.qpop.message || spop.alert_msg) {
+  if (!k || !img_panning()) {
     img_held = 0;
     return;
   }
-  img_held += anim_frames;
-  const int d = (img_held > IMG_PANT ? IMG_PAN2 : IMG_PAN1) * (int)anim_frames;
+  render_busy = true;
+  unsigned n = img_held ? frame_count - img_held_fc : 1;
+  img_held_fc = frame_count;
+  if (!n)
+    return;
+  n = MIN(n, 4U);
+  img_held += n;
+  const int d = MIN(IMG_PAN2, IMG_PAN1 + 2 * (int)(img_held / IMG_PANT)) * (int)n;
   int x = (img.ax.cur + 8) >> 4, y = (img.ay.cur + 8) >> 4;
   if (k & (KEY_BUTTLEFT | KEY_BUTTRIGHT))      // (even positions: the copies stay fast)
     x = (x + ((k & KEY_BUTTLEFT) ? -d : d)) & ~1;
@@ -5866,7 +5899,6 @@ static void img_pan_held(void) {
     y = y + ((k & KEY_BUTTUP) ? -d : d);
   anim_snap(&img.ax, MAX(0, MIN(x, (int)img_maxvx())) * 16);
   anim_snap(&img.ay, MAX(0, MIN(y, (int)img_maxvy())) * 16);
-  render_busy = true;
 }
 
 static void render_image_popup(volatile uint8_t *frame) {
@@ -8314,8 +8346,8 @@ void menu_keypress(unsigned newkeys) {
     ui_beep(UiSndBack);
   else if (newkeys & (KEY_BUTTL | KEY_BUTTR | KEY_BUTTSTA))
     ui_beep(UiSndTab);
-  else if (newkeys & (KEY_BUTTUP | KEY_BUTTDOWN | KEY_BUTTLEFT | KEY_BUTTRIGHT))
-    ui_beep(UiSndMove);
+  else if ((newkeys & (KEY_BUTTUP | KEY_BUTTDOWN | KEY_BUTTLEFT | KEY_BUTTRIGHT)) && !img_panning())
+    ui_beep(UiSndMove);   // (panning a picture is not a move in a list: silent)
 }
 
 // Only the D-pad repeats (a held A must not launch several games, or B climb several folders)
@@ -8343,7 +8375,7 @@ uint16_t get_keypress() {
         mkeys |= (1 << i);
         keyrepcnt[i] = 0;
       }
-      else if (((1 << i) & keyrep) && systime() > keyreptmr[i]) {
+      else if (((1 << i) & keyrep) && systime() > keyreptmr[i] && !img_panning()) {
         if (keyrepcnt[i] > KEY_REPEAT_CNT1)
           keyreptmr[i] = systime() + KEY_REPEAT_FAST;
         else {
