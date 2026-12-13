@@ -52,6 +52,8 @@ static struct {
   unsigned moved;                  // frame_count of the last key
   unsigned jump_t;                 // A letter jump (shown for a while)
   char jump_ch;
+  bool pyin_ok;                    // The first letter table is there (Chinese fonts only)
+  char cnt[8];
   t_glide cat_g, row_g;
 } xm __attribute__((section(".ewram")));
 
@@ -387,9 +389,8 @@ static const char *xmb_row(int i, char *buf, unsigned *icon, const char **right)
     buf[l - s] = 0;
     if (!buf[0])
       strcpy(buf, "/");
-    static char cnt[8];
-    npf_snprintf(cnt, sizeof(cnt), "%u", (unsigned)XA->lib[d].ngba);
-    *right = cnt;
+    npf_snprintf(xm.cnt, sizeof(xm.cnt), "%u", (unsigned)XA->lib[d].ngba);
+    *right = xm.cnt;
     return buf;
   }
   case XC_OTHER: {
@@ -408,7 +409,6 @@ static const char *xmb_row(int i, char *buf, unsigned *icon, const char **right)
 }
 
 // ---- First letters (L/R jump) ---------------------------------------------------------------
-static bool pyin_ok;
 
 static char xmb_initial(const char *s) {
   const uint8_t *u = (const uint8_t*)s;
@@ -416,7 +416,7 @@ static char xmb_initial(const char *s) {
     return (u[0] >= 'a' && u[0] <= 'z') ? u[0] - 32 : (u[0] >= 'A' && u[0] <= 'Z') ? u[0] : '#';
   if ((u[0] & 0xF0) == 0xE0 && u[1] && u[2]) {
     const unsigned cp = (u[0] & 15) << 12 | (u[1] & 63) << 6 | (u[2] & 63);
-    if (pyin_ok && cp >= 0x4E00 && cp <= 0x9FFF) {
+    if (xm.pyin_ok && cp >= 0x4E00 && cp <= 0x9FFF) {
       const char c = XA->pyin[cp - 0x4E00];
       return c ? c : '#';
     }
@@ -754,7 +754,7 @@ SIZE_OPT static void xmb_assets(void) {
   else
     dma_memset16(XA->xicons, 0, sizeof(XA->xicons) / 2);
   p = get_vfile_ptr("PYIN");
-  pyin_ok = p != NULL;
+  xm.pyin_ok = p != NULL;
   if (p)
     apunpack16((const uint8_t*)p, (uint8_t*)XA->pyin);
   set_supercard_mode(MAPPED_SDRAM, true, true);

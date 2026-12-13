@@ -22,7 +22,7 @@ all:
 	$(CC) $(CFLAGS) $(MEMCHK_FLAGS) -o crc_test.bin crc_test.c ../src/crc.c
 	./crc_test.bin
 	lcov -c -d . -o crc_test.info
-	$(CC) $(CFLAGS) $(MEMCHK_FLAGS) -fsanitize=undefined -o txtview_test.bin txtview_test.c fatfs_stub.c ../src/txtview.c ../src/utf_util.c -I../
+	$(CC) $(CFLAGS) $(MEMCHK_FLAGS) -fsanitize=undefined -o txtview_test.bin txtview_test.c fatfs_stub.c ../src/txtview.c ../src/utf_util.c ../src/nanoprintf.c -I../
 	./txtview_test.bin
 	lcov -c -d . -o txtview_test.info
 	$(CC) $(CFLAGS) $(MEMCHK_FLAGS) -fsanitize=undefined -o txtchap_test.bin txtchap_test.c ../src/txtchap.c
