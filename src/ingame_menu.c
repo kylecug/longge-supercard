@@ -26,6 +26,8 @@
 #include "fonts/font_render.h"
 #include "autogen/menu_messages.h"
 #include "res/logo.h"
+#include "spanimg.h"
+#include "fwversion.h"
 #include "fatfs/ff.h"
 #include "supercard_driver.h"
 #include "res/icons-menu.h"
@@ -617,6 +619,29 @@ void draw_text(const char *t, uint8_t *fb, unsigned x, unsigned y, unsigned colo
   draw_text_idx8_bus16(t, basept, SCREEN_WIDTH, color);
 }
 
+// Logo at the top left: the ink dragon and "longge." (src/res/logo.h), then a red line and the
+// version under "longge.". The play time goes on the right of "longge.", above the line.
+#define LOGO_X        4
+#define LOGO_Y        2
+#define LOGO_LINE_Y  15     // Red line (1 pixel)
+#define LOGO_VER_Y   14     // Version text (top of the font cell, the glyphs start lower)
+#define PLAYTIME_Y    0
+static void render_logo(uint8_t *fb) {
+  spanimg_draw(logo_spans, fb, LOGO_X, LOGO_Y);
+  char ver[48];
+  npf_snprintf(ver, sizeof(ver), FW_VERSION_FMT, FW_VERSION_ARGS);
+  const unsigned x = LOGO_X + LOGO_TEXT_X;
+  draw_text(ver, fb, x, LOGO_VER_Y, LOGO_GREY);
+  const unsigned w = MAX(font_width(ver), LOGO_W - LOGO_TEXT_X);
+  for (unsigned i = 0; i < w; i++)
+    spanimg_pixel(fb, x + i, LOGO_LINE_Y, LOGO_RED);
+}
+
+static void init_logo_palette(volatile uint16_t *pal) {
+  for (unsigned i = 0; i < LOGO_PAL_N; i++)
+    pal[i] = logo_pal[i];
+}
+
 static void draw_text_ovf(const char *t, volatile uint8_t *frame, unsigned x, unsigned y, unsigned maxw, unsigned color) {
   vtick();
   uint8_t *basept = (uint8_t*)&frame[y * SCREEN_WIDTH + x];
@@ -706,11 +731,11 @@ void draw_main_menu(uint8_t *fb, unsigned framen) {
       draw_text_ovf(d, fb, BAR_X1 - 8 - w, MAIN_Y0 + MAIN_DY*i, w, SH_COLOR);
   }
 
-  // Play time, on the right of the logo
+  // Play time, on the right of "longge." (above the logo line)
   if (play_secs) {
     char tmp[32];
     npf_snprintf(tmp, sizeof(tmp), msgs[ingame_menu_lang][IMENU_PLAYTIME], play_secs / 3600, (play_secs / 60) % 60);
-    draw_text(tmp, fb, SCREEN_WIDTH - 6 - font_width(tmp), 4, HI_COLOR);
+    draw_text(tmp, fb, SCREEN_WIDTH - 6 - font_width(tmp), PLAYTIME_Y, HI_COLOR);
   }
 
   selbarpos = MAIN_Y0 + MAIN_DY*copt;
@@ -2320,7 +2345,7 @@ void ingame_menu_blocked(uint32_t *use_cheats_hook) {
 
   uint8_t *fb = (uint8_t*)&MEM_VRAM_U8[0xA000];
   fast_mem_clr_256((uint16_t*)fb, dup16(dup8(BG_COLOR)), SCREEN_WIDTH * SCREEN_HEIGHT);
-  render_logo((uint16_t*)fb, SCREEN_WIDTH / 2, 20, 2);
+  render_logo(fb);
 
   // Render the "no-save" icon in the corner, if the menu is rendered during a save operation.
   const unsigned SAVE_ICON_X = (SCREEN_WIDTH - 64) / 2;
@@ -2418,7 +2443,7 @@ void ingame_menu_loop(uint32_t *use_cheats_hook) {
     } else if (submenu != MenuGuide) {  // (the guide keeps its frame buffers, it redraws what changes)
       fast_mem_clr_256((uint16_t*)fb, dup16(dup8(BG_COLOR)), SCREEN_WIDTH * SCREEN_HEIGHT);
       vtick();
-      render_logo((uint16_t*)fb, SCREEN_WIDTH / 2, 20, 2);
+      render_logo(fb);
     }
     vtick();
     selbarpos = NOSELBAR;

@@ -45,7 +45,6 @@
 #include "supercard_driver.h"
 
 #include "res/icons.h"
-#include "res/logo.h"
 
 extern t_card_info sd_info;
 extern bool fastew;
@@ -3567,9 +3566,9 @@ SIZE_OPT static void info_lines(unsigned page, char *l0, char *l1, char *l2) {
   char tmp2[32];
   switch (page) {
   case 0:
-    npf_snprintf(l0, 64, "SuperFW by davidgf");
-    npf_snprintf(l1, 64, "Version %lu.%lu " CUSTOM_NAME " v%u", vmaj, vmin, (unsigned)CUSTOM_VERSION);
-    npf_snprintf(l2, 64, FW_FLAVOUR " variant (%08lx)", gitver);
+    npf_snprintf(l0, 64, CUSTOM_NAME " v0.%u (%08lx)", (unsigned)CUSTOM_VERSION, gitver);
+    npf_snprintf(l1, 64, "based on SuperFW %lu.%lu", vmaj, vmin);
+    npf_snprintf(l2, 64, "by davidgf, " FW_FLAVOUR " variant");
     break;
   case 1:
     npf_snprintf(l0, 64, "Flash info");

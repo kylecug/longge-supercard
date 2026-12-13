@@ -1,8 +1,9 @@
 
 VERSION_WORD := 0x00000018
 # Fork name and revision, shown after the upstream version (upstream 0.24 -> "0.24 Long v52"). Display only.
-CUSTOM_NAME := Long
-CUSTOM_VERSION ?= 54
+CUSTOM_NAME := Longge
+# Shown as v0.55 and so on; "make bump-version" adds one (done for every release of this fork)
+CUSTOM_VERSION ?= 55
 # Languages built in (English + these): the others cost ~35KB of EWRAM. Use SFW_LANGS= (empty) for all of them.
 SFW_LANGS ?= zh
 export SFW_LANGS
@@ -51,7 +52,7 @@ endif
 
 FWBINFILES=firmware.ewram.gba res/patches.db res/fonts.pack
 # Menu graphics and tables bundled as assets (see rom_boot.S), unpacked when needed
-UIASSETS=res/icons.bin.comp res/xmb.bin.comp
+UIASSETS=res/icons.bin.comp res/xmb.bin.comp res/longge.bin
 
 ifeq ($(ENABLE_DISK_LOGGING),1)
   PAYLOADFLAGS += -DENABLE_DISK_LOGGING
@@ -102,6 +103,7 @@ CFLAGS=-O2 -ggdb \
 
 INGAME_CFLAGS=-Os -ggdb \
               $(BASEFLAGS) \
+              -DVERSION_WORD="$(VERSION_WORD)" -DCUSTOM_VERSION=$(CUSTOM_VERSION) \
               -DNO_SUPERCARD_INIT \
               -DSD_PREERASE_BLOCKS_WRITE \
               -Wall -Isrc -I. \
@@ -286,6 +288,12 @@ apultra.elf:	tools/apultra.cc
 
 upkr.elf:	tools/upkr.cc
 	g++ -o $@ $< -O3 -ffast-math
+
+# Adds one to this fork's version number (CUSTOM_VERSION above)
+bump-version:
+	awk '/^CUSTOM_VERSION [?]= [0-9]+$$/ { print "CUSTOM_VERSION ?= " ($$3 + 1); next } { print }' Makefile > Makefile.new
+	mv Makefile.new Makefile
+	grep '^CUSTOM_VERSION' Makefile
 
 clean:
 	rm -f ldscripts/*.i *.gba *.elf *.payload *.head *.map res/*.comp res/gbk2uni.bin res/icons.bin res/xmb.bin emu/*.comp *.comp src/autogen/*

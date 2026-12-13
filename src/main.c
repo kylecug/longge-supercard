@@ -58,7 +58,7 @@ void setup_video() {
 }
 
 #define display_info_msg_fmt(msg, ...) {   \
-  unsigned off = (isgba ? (SCREEN_HEIGHT - 32) * SCREEN_WIDTH + 16 : \
+  unsigned off = (isgba ? (SCREEN_HEIGHT - 18) * SCREEN_WIDTH + 16 : \
                           (NDS_SCREEN_HEIGHT - 32) * NDS_SCREEN_WIDTH + 16); \
   uint8_t *basept = (uint8_t*)&MEM_VRAM_U8[off]; \
   char buf[40];                       \
@@ -67,14 +67,14 @@ void setup_video() {
 }
 
 #define display_info_msg(msg) {   \
-  unsigned off = (isgba ? (SCREEN_HEIGHT - 32) * SCREEN_WIDTH + 16 : \
+  unsigned off = (isgba ? (SCREEN_HEIGHT - 18) * SCREEN_WIDTH + 16 : \
                           (NDS_SCREEN_HEIGHT - 32) * NDS_SCREEN_WIDTH + 16); \
   uint8_t *basept = (uint8_t*)&MEM_VRAM_U8[off]; \
   draw_text_idx8_bus16(msg, basept, isgba ? SCREEN_WIDTH : NDS_SCREEN_WIDTH, 0x5); \
 }
 
 #define display_info_clear() {   \
-  unsigned off = (isgba ? (SCREEN_HEIGHT - 32) * SCREEN_WIDTH + 16 : \
+  unsigned off = (isgba ? (SCREEN_HEIGHT - 18) * SCREEN_WIDTH + 16 : \
                           (NDS_SCREEN_HEIGHT - 32) * NDS_SCREEN_WIDTH + 16); \
   uint8_t *basept = (uint8_t*)&MEM_VRAM_U8[off]; \
   dma_memset16(basept, 0x0000, 8 * (isgba ? SCREEN_WIDTH : NDS_SCREEN_WIDTH)); \
@@ -170,19 +170,124 @@ static inline bool defaults_key_held() {
   return ((~REG_KEYINPUT) & KEY_BUTTR) != 0;
 }
 
-// Firmware version right below the boot logo (drawn by rom_boot.S in the middle of the screen).
-static void display_version(void) {
-  char buf[48];
-  npf_snprintf(buf, sizeof(buf), "Version %lu.%lu " CUSTOM_NAME " v%u",
-               (unsigned long)(VERSION_WORD >> 16), (unsigned long)(VERSION_WORD & 0xFFFF), (unsigned)CUSTOM_VERSION);
-  const unsigned x = ((SCREEN_WIDTH - font_width(buf)) / 2) & ~1U;
-  const unsigned y = SCREEN_HEIGHT / 2 + 18;
-  draw_text_idx8_bus16(buf, (uint8_t*)&MEM_VRAM_U8[y * SCREEN_WIDTH + x], SCREEN_WIDTH, 0x5);
+// Boot logo: the ink dragon swims in from the right (frames from the "LONG" asset, drawn by
+// tools/longge/gen.py), then "longge.", a red line and the version appear under it. Any key
+// pressed during the animation jumps to the end. The logo stays while the SD card is set up.
+typedef struct {
+  char magic[4];
+  uint16_t nframes, rsv;
+  uint16_t pal[8];                // Entry 0 is the background
+  uint8_t text_y, line_y, ver_y, grey;
+  uint32_t off[];                 // Text image, then the frames (offsets from the header)
+} t_longge_hdr;
+
+#include "spanimg.h"
+
+// Faster spanimg_draw for a cleared page: each row is built in a buffer (transparent pixels are
+// written as 0, the background) and copied with 16 bit writes.
+static void spanimg_draw_rows(const uint8_t *p, uint8_t *fb) {
+  const unsigned x0 = p[0], xs = x0 & ~1U;
+  unsigned y = p[1];
+  uint16_t row[SCREEN_WIDTH / 2];
+  uint8_t *rb = (uint8_t*)row;
+  p += 3;
+  for (unsigned h = p[-1]; h; h--, y++) {
+    unsigned x = x0, n = *p++;
+    if (!n)
+      continue;
+    rb[xs] = 0;
+    while (n--) {
+      const unsigned t = *p++, c = t >> 5;
+      for (unsigned e = x + (t & 31) + 1; x < e; x++)
+        rb[x] = c;
+    }
+    if (x & 1)
+      rb[x++] = 0;
+    volatile uint16_t *dst = (volatile uint16_t*)&fb[y * SCREEN_WIDTH];
+    for (unsigned i = xs / 2; i < x / 2; i++)
+      dst[i] = row[i];
+  }
+}
+
+static void wait_vblanks(unsigned n) {
+  while (n--) {
+    while (REG_VCOUNT >= SCREEN_HEIGHT);
+    while (REG_VCOUNT < SCREEN_HEIGHT);
+  }
+}
+
+static void boot_logo_anim(void) {
+  char ver[48];
+  npf_snprintf(ver, sizeof(ver), FW_VERSION_FMT, FW_VERSION_ARGS);
+  const unsigned vw = font_width(ver);
+  const unsigned vx = ((SCREEN_WIDTH - vw) / 2) & ~1U;
+  uint8_t *page0 = (uint8_t*)&MEM_VRAM_U8[0];
+
+  const t_longge_hdr *h = (const t_longge_hdr*)get_vfile_ptr("LONG");
+  if (!h || memcmp(h->magic, "LGB1", 4)) {
+    // No artwork (should not happen): just the version
+    draw_text_idx8_bus16(ver, &page0[(SCREEN_HEIGHT / 2 + 18) * SCREEN_WIDTH + vx], SCREEN_WIDTH, 0x5);
+    return;
+  }
+  const uint8_t *base = (const uint8_t*)h;
+  for (unsigned i = 0; i < 8; i++)
+    MEM_PALETTE[i] = h->pal[i];
+
+  // Frames are drawn on the hidden page and shown two V-blanks later (30 frames a second).
+  // Page 0 is the one shown at start (and the one the boot messages are drawn on).
+  const uint16_t keys0 = ~REG_KEYINPUT & 0x3FF;
+  bool skip = false;
+  unsigned shown = 0;
+  const unsigned n = h->nframes;
+  // Timer 3 at 16.4kHz paces the frames: a flip comes at the first V-blank after 1.5 frames
+  // (411 ticks) since the previous one, so slow frames do not add up a whole extra frame.
+  volatile uint16_t *tm3d = (volatile uint16_t*)0x0400010C, *tm3c = (volatile uint16_t*)0x0400010E;
+  *tm3c = 0; *tm3d = 0; *tm3c = 0x83;
+  uint16_t tflip = *tm3d;
+  for (unsigned f = 0; f < n; f++) {
+    if (skip)
+      f = n - 1;                  // Straight to the last frame
+    const unsigned pg = shown ^ 1;
+    uint8_t *page = (uint8_t*)&MEM_VRAM_U8[pg * 0xA000];
+    dma_memset16(page, 0, SCREEN_WIDTH * SCREEN_HEIGHT / 2);
+    spanimg_draw_rows(&base[h->off[1 + f]], page);
+    if (!skip) {
+      while (f && (uint16_t)(*tm3d - tflip) < 411);
+      wait_vblanks(1);
+    }
+    REG_DISPCNT = (REG_DISPCNT & ~0x10) | (pg ? 0x10 : 0);
+    tflip = *tm3d;
+    shown = pg;
+    skip |= (~REG_KEYINPUT & 0x3FF & ~keys0) != 0;
+  }
+  *tm3c = 0;
+  if (shown) {
+    // Same picture on page 0, then show it (no visible change)
+    dma_memcpy16(page0, (const void*)&MEM_VRAM_U8[0xA000], SCREEN_WIDTH * SCREEN_HEIGHT / 2);
+    REG_DISPCNT &= ~0x10;
+  }
+
+  spanimg_draw(&base[h->off[0]], page0, 0, 0);
+  const uint8_t *timg = &base[h->off[0]];
+  const unsigned tw = SCREEN_WIDTH - 2 * timg[0];
+  const unsigned lw = MAX(tw, vw), lx = (SCREEN_WIDTH - lw) / 2;
+  if (!skip)
+    wait_vblanks(8);
+  for (unsigned s = 1; s <= 8; s++) {
+    for (unsigned x = lx + lw * (s - 1) / 8; x < lx + lw * s / 8; x++) {
+      spanimg_pixel(page0, x, h->line_y, 3);       // Palette entry 3 is the red
+      spanimg_pixel(page0, x, h->line_y + 1, 3);
+    }
+    if (!skip)
+      wait_vblanks(2);
+  }
+  draw_text_idx8_bus16(ver, &page0[h->ver_y * SCREEN_WIDTH + vx], SCREEN_WIDTH, h->grey);
+  if (!skip)
+    wait_vblanks(30);    // Half a second with the whole logo (it also stays during the SD card setup)
 }
 
 static int main_gba() {
   bool use_defaults = defaults_key_held();
-  display_version();
 
   // Setup (if enabled) the SIO in UART mode so we can log stuff.
   #ifdef ENABLE_UART_LOGGING
@@ -199,6 +304,10 @@ static int main_gba() {
 
   // Setup the ROM mapping to allow SD driver. Allow SDRAM usage (as buffer)
   set_supercard_mode(MAPPED_SDRAM, true, true);
+
+  // The logo animation (its frames are in the SDRAM assets)
+  boot_logo_anim();
+  use_defaults |= defaults_key_held();
 
   // This hangs on failure since it is fatal.
   init_sdcard_and_mount();
