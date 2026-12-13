@@ -445,6 +445,7 @@ enum {
   FiMgrWriteNOR,
 #endif
   FiMgrDelRecent,   // Remove from the Recent list (the window opened from the Recent tab)
+  FiMgrDelNOR,      // Delete from the NOR flash (the window opened from the NOR tab)
   FiMgrToUTF8,      // (only shown for .txt files, it must be the last one)
   FiMgrCNT
 };
@@ -588,6 +589,7 @@ static struct {
       char fn[MAX_FN_LEN];                // FW file to load and flash
       bool issfw;                         // The firmware is a superFW image.
       uint32_t superfw_ver;               // Reported FW version.
+      uint16_t lg_ver;                    // Longge SC version of the image (0: another firmware)
       uint32_t fw_size;                   // Size in bytes reported by stat.
       unsigned curr_state;                // Flashing FSM state.
     } update;
@@ -1432,6 +1434,9 @@ static void browser_open_fw_flash(const char *fn, uint32_t fs) {
         spop.alert_msg = msgs[lang_id][MSG_FWUP_BADHD];
       else {
         spop.p.update.issfw = check_superfw(tmp, &spop.p.update.superfw_ver);
+        uint32_t lg;
+        memcpy(&lg, &tmp[0xD8], sizeof(lg));      // (Longge SC images: "LG" tag and the version)
+        spop.p.update.lg_ver = spop.p.update.issfw && (lg >> 16) == 0x4C47 ? lg & 0xFFFF : 0;
         spop.p.update.fw_size = fs;
         spop.p.update.curr_state = FlashingReady;
         spop.pop_num = POPUP_FWFLASH;
@@ -2802,8 +2807,17 @@ SIZE_OPT void render_fw_flash_popup(volatile uint8_t *frame) {
 
   draw_central_text(msgs[lang_id][MSG_FWUPD_MENU], frame, 120, FW_T + 6);
 
-  draw_box_outline(frame, FW_L + 10, FW_R - 10, FW_T + 26, FW_T + 50, FG_COLOR);
-  if (spop.p.update.issfw) {
+  const unsigned lv = spop.p.update.lg_ver;
+  draw_box_outline(frame, FW_L + 10, FW_R - 10, FW_T + 26, FW_T + (lv ? 64 : 50), FG_COLOR);
+  if (lv) {
+    // This fork's image: its own version, then the SuperFW release it is based on
+    char tmp[48];
+    npf_snprintf(tmp, sizeof(tmp), CUSTOM_NAME " v0.%u", lv);
+    draw_central_text(tmp, frame, 120, FW_T + 29);
+    npf_snprintf(tmp, sizeof(tmp), "based on SuperFW %lu.%lu",
+                 spop.p.update.superfw_ver >> 16, spop.p.update.superfw_ver & 0xFFFF);
+    draw_central_text(tmp, frame, 120, FW_T + 45);
+  } else if (spop.p.update.issfw) {
     char tmp[32];
     npf_snprintf(tmp, sizeof(tmp), "SuperFW (ver %lu.%lu)",
                  spop.p.update.superfw_ver >> 16,
@@ -2821,7 +2835,7 @@ SIZE_OPT void render_fw_flash_popup(volatile uint8_t *frame) {
     msgs[lang_id][MSG_FWUPD_PROGRAM],
   };
 
-  draw_central_text(smsg[spop.p.update.curr_state], frame, 120, FW_T + 66);
+  draw_central_text(smsg[spop.p.update.curr_state], frame, 120, FW_T + (lv ? 72 : 66));
 }
 
 SIZE_OPT void render_sav_menu_popup(volatile uint8_t *frame) {
@@ -3005,9 +3019,13 @@ static int fav_find(const char *p);
 #define FAV_NOR      "NOR:"
 #define FAV_NOR_LEN  4
 
-// The window opened with SELECT on the Recent tab (star it, or remove it from the list) instead of
-// on the file browser.
-static bool fm_recent;
+// Where the window was opened with SELECT: the file browser, the Recent tab (star the game, or remove
+// it from the list) or the NOR tab (star the game, or delete it from the flash).
+enum { FmBrowse, FmRecent, FmNOR };
+static uint8_t fm_src;
+#ifdef SUPPORT_NORGAMES
+static void nor_delete_ask(void);
+#endif
 static unsigned fm_top(void) {
   return MIN(44, (SCREEN_HEIGHT - 26 - (int)filemgr_rows() * CW_ROWH) / 2);
 }
@@ -3015,9 +3033,9 @@ static unsigned fm_top(void) {
 // Options of the window: "write to NOR" is only for GBA ROMs (the other systems run through emulators
 // loaded from the SD card), "convert to UTF-8" only for .txt files (read from the SD card too).
 static unsigned filemgr_list(uint8_t *o) {
-  if (fm_recent) {
+  if (fm_src != FmBrowse) {
     o[0] = FiMgrFav;
-    o[1] = FiMgrDelRecent;
+    o[1] = fm_src == FmRecent ? FiMgrDelRecent : FiMgrDelNOR;
     return 2;
   }
   const t_centry *e = sdr_state->filefilter[smenu.browser.selector];
@@ -3054,7 +3072,13 @@ static unsigned filemgr_opt(unsigned row) {
 
 // Path of the entry the window is for (what the favorites list keeps) and the name it shows.
 static const char *filemgr_path(char *path) {
-  if (fm_recent) {
+  #ifdef SUPPORT_NORGAMES
+  if (fm_src == FmNOR) {
+    npf_snprintf(path, MAX_FN_LEN, FAV_NOR "%s", sdr_state->nordata.games[smenu.fbrowser.selector].game_name);
+    return path + FAV_NOR_LEN;
+  }
+  #endif
+  if (fm_src == FmRecent) {
     const t_rentry *r = &sdr_state->rentries[smenu.recent.selector];
     #ifdef SUPPORT_NORGAMES
     if (r->flags & FLAG_RECENT_NOR) {
@@ -3083,13 +3107,14 @@ SIZE_OPT void render_filemgr(volatile uint8_t *frame) {
     draw_central_text(bn, frame, SCREEN_WIDTH / 2, FM_T + 3);
   fill_rect(frame, FM_L + 6, FM_T + 19, FM_W - 12, 2, FG_COLOR);
 
-  const bool hidden = !fm_recent && (sdr_state->filefilter[smenu.browser.selector]->attr & AM_HID);
+  const bool hidden = fm_src == FmBrowse && (sdr_state->filefilter[smenu.browser.selector]->attr & AM_HID);
   const uint16_t opts[FiMgrCNT] = {
     [FiMgrFav] = fav_find(path) >= 0 ? MSG_FAV_DEL : MSG_FAV_ADD,
     [FiMgrBackups] = MSG_FMGR_BACKUPS,
     [FiMgrDelete] = MSG_FMGR_DEL,
     [FiMgrHide] = hidden ? MSG_FMGR_UNHIDE : MSG_FMGR_HIDE,
     [FiMgrDelRecent] = MSG_FMGR_DELREC,
+    [FiMgrDelNOR] = MSG_FMGR_DELNOR,
     #ifdef SUPPORT_NORGAMES
     [FiMgrWriteNOR] = MSG_NOR_WRITE,
     #endif
@@ -6398,13 +6423,13 @@ void start_flash_update(const char *fn, unsigned fwsize, bool validate_superfw) 
       uint32_t tmp[1024];
       if (FR_OK != f_read(&fd, tmp, tord, &rdbytes) || rdbytes != tord) {
         spop.alert_msg = msgs[lang_id][MSG_FWUP_ERRRD];
+        if (i + tord > scratch_mem_size - XAREA_SIZE)
+          xarea_lost();
         return;
       }
       // Copy (ensure aligned copy!)
       dma_memcpy32(&sdr_state->scratch[i], tmp, 1024);
     }
-    if (fwsize > scratch_mem_size - XAREA_SIZE)
-      xarea_lost();
     spop.p.update.curr_state = FlashingChecking;
     menu_render(1); menu_flip();
 
@@ -6458,6 +6483,8 @@ void start_flash_update(const char *fn, unsigned fwsize, bool validate_superfw) 
         }
       }
     }
+    if (fwsize > scratch_mem_size - XAREA_SIZE)
+      xarea_lost();     // (the image reached the extra lists: load them again)
     spop.pop_num = 0;
   }
 }
@@ -7030,6 +7057,11 @@ SIZE_OPT static void keypress_popup_filemgr(unsigned newkeys) {
         spop.qpop.clear_popup_ok = true;
       }
       break;
+    #ifdef SUPPORT_NORGAMES
+    case FiMgrDelNOR:
+      nor_delete_ask();
+      break;
+    #endif
     case FiMgrBackups: {
       char templ[MAX_FN_LEN];
       bak_template(fpath, templ);
@@ -7159,7 +7191,7 @@ static void keypress_menu_recent(unsigned newkeys) {
     }
     else if (newkeys & KEY_BUTTSEL) {
       // A small menu: star / un-star the game (NOR games too), or remove it from the list
-      fm_recent = true;
+      fm_src = FmRecent;
       spop.pop_num = POPUP_FILE_MGR;
       spop.anim = 0;
       spop.selector = 0;
@@ -7208,7 +7240,7 @@ static void keypress_menu_browse(unsigned newkeys) {
     }
     else if (newkeys & KEY_BUTTSEL) {
       // Shows a file management menu.
-      fm_recent = false;
+      fm_src = FmBrowse;
       spop.pop_num = POPUP_FILE_MGR;
       spop.anim = 0;
       spop.selector = 0;
@@ -7251,28 +7283,11 @@ static void keypress_menu_norbrowse(unsigned newkeys) {
     if (newkeys & KEY_BUTTA)
       browser_open_nor(&sdr_state->nordata.games[smenu.fbrowser.selector]);
     else if (newkeys & KEY_BUTTSEL) {
-      // Prompt NOR entry deletion.
-      void remove_nor_action(bool confirm) {
-        if (!confirm)
-          return;
-
-        // Remove game entry, just memmove the other games on top.
-        sdr_state->nordata.gamecnt--;
-        memmove32(&sdr_state->nordata.games[smenu.fbrowser.selector],
-                  &sdr_state->nordata.games[smenu.fbrowser.selector + 1],
-                  (sdr_state->nordata.gamecnt - smenu.fbrowser.selector) * sizeof(t_flash_game_entry));
-
-        // Go ahead and write a new metadata entry;
-        if (!flashmgr_store(ROM_FLASHMETA_ADDR, FLASH_METADATA_SIZE, (t_reg_entry*)&sdr_state->nordata))
-          spop.alert_msg = msgs[lang_id][MSG_ERR_NORUPD];
-        flashbrowser_reload();   // Force list reload, free block calculation, etc.
-      }
-      spop.qpop.message = msgs[lang_id][MSG_Q5_DELNORG];
-      spop.qpop.default_button = msgs[lang_id][MSG_Q_NO];
-      spop.qpop.confirm_button = msgs[lang_id][MSG_Q_YES];
-      spop.qpop.option = 0;
-      spop.qpop.callback = remove_nor_action;
-      spop.qpop.clear_popup_ok = true;
+      // A small menu: star / un-star the game, or delete it from the flash
+      fm_src = FmNOR;
+      spop.pop_num = POPUP_FILE_MGR;
+      spop.anim = 0;
+      spop.selector = 0;
     }
 
     if (smenu.fbrowser.selector < smenu.fbrowser.seloff)
@@ -7280,6 +7295,31 @@ static void keypress_menu_norbrowse(unsigned newkeys) {
     else if (smenu.fbrowser.selector >= smenu.fbrowser.seloff + NORGAMES_ROWS)
       smenu.fbrowser.seloff = smenu.fbrowser.selector - NORGAMES_ROWS + 1;
   }
+}
+
+// Asks before deleting the selected game of the NOR tab.
+static void nor_delete_ask(void) {
+  void remove_nor_action(bool confirm) {
+    if (!confirm)
+      return;
+
+    // Remove game entry, just memmove the other games on top.
+    sdr_state->nordata.gamecnt--;
+    memmove32(&sdr_state->nordata.games[smenu.fbrowser.selector],
+              &sdr_state->nordata.games[smenu.fbrowser.selector + 1],
+              (sdr_state->nordata.gamecnt - smenu.fbrowser.selector) * sizeof(t_flash_game_entry));
+
+    // Go ahead and write a new metadata entry;
+    if (!flashmgr_store(ROM_FLASHMETA_ADDR, FLASH_METADATA_SIZE, (t_reg_entry*)&sdr_state->nordata))
+      spop.alert_msg = msgs[lang_id][MSG_ERR_NORUPD];
+    flashbrowser_reload();   // Force list reload, free block calculation, etc.
+  }
+  spop.qpop.message = msgs[lang_id][MSG_Q5_DELNORG];
+  spop.qpop.default_button = msgs[lang_id][MSG_Q_NO];
+  spop.qpop.confirm_button = msgs[lang_id][MSG_Q_YES];
+  spop.qpop.option = 0;
+  spop.qpop.callback = remove_nor_action;
+  spop.qpop.clear_popup_ok = true;
 }
 #endif
 

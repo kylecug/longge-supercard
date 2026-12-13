@@ -1,7 +1,7 @@
 # Longge SC：SuperFW 中文增强分支
 
 这是 [davidgfnet/superfw](https://github.com/davidgfnet/superfw)（Supercard 的开源固件）的一个分支，
-基于上游 **v0.24**，本分支叫 **Longge SC**（仓库 `longge-supercard`，开机 logo 上写的是 "longge."），版本号显示为 **v0.57 (based on SuperFW 0.24)**（前面是本分支自己的版本号，后面是基于的上游版本）。
+基于上游 **v0.24**，本分支叫 **Longge SC**（仓库 `longge-supercard`，开机 logo 上写的是 "longge."），版本号显示为 **v0.58 (based on SuperFW 0.24)**（前面是本分支自己的版本号，后面是基于的上游版本）。
 
 主要目标：中文使用更顺手（字体、菜单、金手指匹配），并把菜单操作整理得更统一。
 **目前只编译和使用 Supercard SuperChis 版本（`chis`）**，`sd` / `lite` 版本没有编译，也没有测试。
@@ -17,7 +17,7 @@
 - **开机动画**：水墨龙游进来，接着 "longge."、红线和版本号，按任意键跳过；游戏内菜单左上角是小龙加 "longge." 和版本号。
 - **XMB 主界面**（设置 → 界面 → 主界面：经典 / XMB）：横排 设置 / 最近 / 收藏 / GBA / 其他游戏 / 文件 / 阅读 / 图片 / 工具，
   开机后在后台扫 SD 卡；L/R 按首字母跳（中文按拼音）。经典界面的 L/R 仍然切换页面。
-- **存档自动备份**、**游戏内截图**、**收藏页和随机挑一个**（"最近"页和浏览页都在 SELECT 菜单里收藏，NOR 里的游戏也能收藏）、**游玩时长排行**。
+- **存档自动备份**、**游戏内截图**、**收藏页和随机挑一个**（"最近"页、浏览页和 NOR 页都在 SELECT 菜单里收藏，NOR 里的游戏也能收藏）、**游玩时长排行**。
 - 菜单用瓦片模式和硬件滚动，标签页、弹出窗口、列表都有滑动动画（设置里的"动画"开关可以关掉）。
 - 每项的细节见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -136,7 +136,7 @@
 - 为了腾出 EWRAM，游戏内菜单程序在固件里压缩存放（48KB → 约 31KB），启动游戏时再解压。
 - **操作音效**：界面页里选"静音 / 柔和 / 复古 / 清脆"，默认静音。移动、确认、返回、切换分页各有不同的短音；
   运行游戏前会自动关掉声音。
-- 信息页显示 `Longge SC v0.57`、`based on SuperFW 0.24`、`by davidgf, git <提交号>`。名字和版本号在 `Makefile` 的 `CUSTOM_NAME` 和 `CUSTOM_VERSION`（`make bump-version` 加一），只用于显示，不影响固件更新的版本判断。
+- 信息页显示 `Longge SC v0.58`、`based on SuperFW 0.24`、`by davidgf, git <提交号>`。名字和版本号在 `Makefile` 的 `CUSTOM_NAME` 和 `CUSTOM_VERSION`（`make bump-version` 加一），只用于显示，不影响固件更新的版本判断；版本号还写进固件头 0xD8 处（`0x4C47` "LG" 标记 + 版本号），刷机界面用它显示 `Longge SC v0.NN`。
 
 ### 字体
 

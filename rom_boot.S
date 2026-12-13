@@ -159,7 +159,7 @@ entry_point:
   .word 0                      @ 32 bit firmware file size (patched)
   .ascii FW_FLAVOUR; .balign 4 @ Device variant
   .ascii "WRLD"                @ Firmware variant (no variants atm.)
-  .word 0                      @ Unused
+  .word 0x4C470000 + CUSTOM_VERSION  @ Longge SC version: "LG" tag in the top half (shown when flashing)
   .word 0                      @ Unused
   .fill 16, 1, 0               @ 16 byte hash (patched)
   .asciz "SUPERFW~DAVIDGF"     @ Name/author
