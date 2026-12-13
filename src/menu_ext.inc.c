@@ -594,8 +594,10 @@ static void tools_open_bakgames(void) {
 }
 
 // The firmware flashing used the end of the scratch area: the lists are gone.
+static void xmb_assets(void);
 static void xarea_lost(void) {
   fav_load();
+  xmb_assets();
   if (smenu.menu_tab == MENUTAB_XLIST)
     xl_close();
 }

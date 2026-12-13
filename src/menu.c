@@ -374,6 +374,7 @@ enum {
   SettUiFx,
   SettUiSound,
   SettUiArt,
+  SettUiLayout,
   SettSave,
   SettMAX
 };
@@ -653,11 +654,24 @@ t_sdram_state *sdr_state = (t_sdram_state*)0x08000000;
 #define XAREA_SIZE  (512*1024)
 #define CV_SLOTS    32              // Cover grid: thumbnails kept (four pages)
 #define CV_TW       48              // Thumbnail size (square, the cover fits inside)
+#define LIB_MAX     128             // XMB: folders of the library
+#define XMB_MAX     384             // XMB: files of a list
+#define XMB_ICONS   9
+typedef struct {
+  uint32_t mask;                    // Kinds of files the folder holds (bits)
+  uint16_t ngba, pad;               // GBA games in it
+  char path[248];                   // Ends with a slash
+} t_libdir;
 typedef struct {
   t_xentry favs[FAV_MAX];                              // Favorites
   t_xentry xl[XLIST_MAX];                              // Rows of the full page list
   uint32_t xwork[8 * 1024];                            // Work area of the extra lists
   uint8_t cthumb[CV_SLOTS][CV_TW * CV_TW];             // Cover grid: the thumbnails (a ring cache)
+  t_libdir lib[LIB_MAX];                               // XMB: the folders of the library
+  t_xentry xmb[XMB_MAX];                               // XMB: the files of the list shown
+  uint32_t xmbord[XMB_MAX];                            // XMB: those files in order (pointers)
+  uint8_t xicons[XMB_ICONS * 32 * 32];                 // XMB: category icons (unpacked asset)
+  uint8_t pyin[0x9FFF - 0x4E00 + 1];                   // First pinyin letter of the CJK characters
 } t_xarea;
 _Static_assert (sizeof(t_xarea) <= XAREA_SIZE, "extra lists area too big");
 #define XA          ((t_xarea*)&sdr_state->scratch[scratch_mem_size - XAREA_SIZE])
@@ -2031,11 +2045,12 @@ static unsigned guessicon(const char *path) {
 
 // Draws a text with the top of its 16 line cell at (x, y). The first "skip" columns are dropped,
 // at most maxcols are drawn. Rows are clipped by font_row_mask (see clip_text).
+static uint8_t txt_col = FT_COLOR;     // Text color in bitmap mode (the XMB draws its own colors)
 static void put_text(volatile uint8_t *frame, const char *t, int x, int y, unsigned skip, unsigned maxcols) {
   if (tilemode)
     tl_text(t, x, y, skip, maxcols, font_row_mask, FT_COLOR);
   else
-    draw_text_idx8_bus16_range(t, (uint8_t*)&frame[y * SCREEN_WIDTH + x], skip, maxcols, SCREEN_WIDTH, FT_COLOR);
+    draw_text_idx8_bus16_range(t, (uint8_t*)&frame[y * SCREEN_WIDTH + x], skip, maxcols, SCREEN_WIDTH, txt_col);
 }
 
 // Measuring text means decoding every character, and the lists measure all their rows every
@@ -3150,12 +3165,13 @@ void render_rtcpop(volatile uint8_t *frame) {
 }
 
 // Settings of each group, in order (the save button is always the last row of every group).
-static const uint8_t set_groups[SetGrpCNT][10] = {
+#define SET_ROWS_MAX 11       // Rows of the longest group (with the save button)
+static const uint8_t set_groups[SetGrpCNT][SET_ROWS_MAX] = {
   { SettUiTheme, SettUiLang,
     #ifdef BUNDLE_FONT10
     SettUiFont,
     #endif
-    SettUiAnim, SettUiFx, SettUiSound, SettUiArt, SettUiASpd, SettUiHid, 0xFF },
+    SettUiLayout, SettUiAnim, SettUiFx, SettUiSound, SettUiArt, SettUiASpd, SettUiHid, 0xFF },
   { SettHotkey, SettBootType, SettFastSD,
     #ifdef SUPPORT_NORGAMES
     SettVerifyNOR,
@@ -3336,6 +3352,11 @@ static int settings_row(unsigned idx, const char **label, const char **value, ch
     npf_snprintf(vb, vbsz, "< %s >", msgs[lang_id][MSG_SND_0 + ui_sound]);
     *value = vb;
     break;
+  case SettUiLayout:
+    *label = msgs[lang_id][MSG_UIS_LAYOUT];
+    npf_snprintf(vb, vbsz, "< %s >", msgs[lang_id][MSG_LAYOUT_0 + ui_layout]);
+    *value = vb;
+    break;
   case SettUiHid:
     *label = msgs[lang_id][MSG_UIS_BHID];
     *value = msgs[lang_id][hide_hidden ? MSG_KNOB_DISABLED : MSG_KNOB_ENABLED];
@@ -3483,9 +3504,9 @@ static void sys_rows_scrollbar(volatile uint8_t *frame, unsigned total) {
 // Rows of a settings group (the UI group has more rows than fit, the rows scroll).
 static void render_sys_settings(volatile uint8_t *frame, unsigned grp) {
   const unsigned total = set_group_len(grp) + 1;
-  const char *labels[10], *values[10];
-  char vbs[10][48];
-  int kinds[10];
+  const char *labels[SET_ROWS_MAX], *values[SET_ROWS_MAX];
+  char vbs[SET_ROWS_MAX][48];
+  int kinds[SET_ROWS_MAX];
   int first, frac;
 
   for (unsigned i = 0; i < total; i++)
@@ -4042,6 +4063,10 @@ static int art_save_type(const char *code, uint8_t ver) {
 
 #include "menu_ext.inc.c"
 
+static bool xmb_on(void);
+static unsigned xmb_art_key(void);
+static bool xmb_sel_path(char *path);
+
 // Looks up the information and picture of the selected entry of the current list.
 static void art_lookup(void) {
   art.loaded = art.isfile = art.hascode = false;
@@ -4050,9 +4075,11 @@ static void art_lookup(void) {
   art.play = 0;
   art.label[0] = 0;
 
-  switch (smenu.menu_tab) {
+  char xp[MAX_FN_LEN];
+  const bool xmb = xmb_on() && xmb_sel_path(xp);
+  switch (xmb ? MENUTAB_FAVS : smenu.menu_tab) {
   case MENUTAB_FAVS: {
-    const char *p = fav_sel_path();
+    const char *p = xmb ? xp : fav_sel_path();
     if (!p)
       return;
     art.isfile = true;
@@ -4143,6 +4170,13 @@ static void art_lookup(void) {
 }
 
 static bool art_tab_selection(unsigned *key) {
+  if (xmb_on()) {
+    char p[MAX_FN_LEN];
+    if (!xmb_sel_path(p))
+      return false;
+    *key = xmb_art_key();
+    return true;
+  }
   switch (smenu.menu_tab) {
   case MENUTAB_RECENT:    *key = art_make_key(MENUTAB_RECENT, smenu.recent.selector);   return true;
   case MENUTAB_FAVS:      *key = art_make_key(MENUTAB_FAVS, favm.selector);             return true;
@@ -4161,8 +4195,9 @@ extern const uint16_t keyrep;
 // has to be redrawn.
 static bool img_background(void);
 static bool covers_background(void);
+static bool xmb_background_work(void);
 bool menu_background(void) {
-  if (img_background() || covers_background())
+  if (img_background() || covers_background() || xmb_background_work())
     return true;
   // Text reader auto page turn
   if (spop.pop_num == POPUP_TEXT && txt_auto && !tmenu.open && !spop.alert_msg &&
@@ -5715,6 +5750,7 @@ static void drop_objs_in(int l, int t, int r, int b) {
 }
 
 #include "menu_covers.inc.c"
+#include "menu_xmb.inc.c"
 
 static const struct {
   const t_mrender_fn render;
@@ -5964,8 +6000,10 @@ void menu_render(unsigned fcnt) {
     render_busy = true;     // The cooldown counts rendered frames
   }
 
-  const bool bitmap = spop.pop_num == POPUP_TEXT || spop.pop_num == POPUP_IMAGE ||
-                      spop.pop_num == POPUP_COVERS;
+  const bool fullbmp = spop.pop_num == POPUP_TEXT || spop.pop_num == POPUP_IMAGE ||
+                       spop.pop_num == POPUP_COVERS;
+  const bool xmb = xmb_on();
+  const bool bitmap = fullbmp || xmb;
   if (bitmap && tilemode)
     video_bitmap();
   else if (!bitmap && !tilemode)
@@ -5979,7 +6017,7 @@ void menu_render(unsigned fcnt) {
   volatile uint8_t *frame = &MEM_VRAM_U8[0xA000*framen];
 
   // (the reader and the picture viewer draw the whole screen, the reader only what changed)
-  if (!bitmap) {
+  if (!bitmap) {     // (never: the tile mode draws the tab pages, kept for reference)
     // Render the tab menu on top (rows 0..15), highlighting the selected option
     dma_memset16(&frame[0], dup8(FG_COLOR), SCREEN_WIDTH*16/2);
 
@@ -6007,7 +6045,10 @@ void menu_render(unsigned fcnt) {
       #endif
       render_xlist,
     };
-    renderfns[smenu.menu_tab](frame);
+    if (xmb)
+      render_xmb(frame);
+    else
+      renderfns[smenu.menu_tab](frame);
     smenu.anim_state += fcnt * animspd_lut[anim_speed];
 
     // The START window is drawn on top of the current page (it slides in and out)
@@ -6197,6 +6238,7 @@ void menu_init(int sram_testres) {
   // Load recent ROMs (we could disable this for speed)
   recent_reload();
   fav_load();
+  xmb_init();
 
   reload_theme(menu_theme);
 
@@ -7255,6 +7297,8 @@ SIZE_OPT static void keypress_menu_settings(unsigned newkeys) {
       ui_fx ^= 1;
     else if (smenu.set.selector == SettUiArt)
       ui_art ^= 1;
+    else if (smenu.set.selector == SettUiLayout)
+      ui_layout ^= 1;
     else if (smenu.set.selector == SettBootType)
       boot_bios_splash ^= 1;
     else if (smenu.set.selector == SettCheatEn)
@@ -7712,7 +7756,7 @@ static void menu_keypress_inner(unsigned newkeys) {
     }
   } else {
     // L/R cycles through the game tabs, START opens the system menu.
-    if ((newkeys & (KEY_BUTTL | KEY_BUTTR)) && smenu.menu_tab != MENUTAB_XLIST) {
+    if ((newkeys & (KEY_BUTTL | KEY_BUTTR)) && smenu.menu_tab != MENUTAB_XLIST && !xmb_on()) {
       unsigned cur = 0;
       for (unsigned i = 0; i < game_tab_cnt; i++)
         if (game_tabs[i] == smenu.menu_tab)
@@ -7752,7 +7796,9 @@ static void menu_keypress_inner(unsigned newkeys) {
       keypress_menu_xlist,
     };
     // Do not handle the key that just opened a pop-up in the page below.
-    if (!spop.pop_num)
+    if (!spop.pop_num && xmb_on())
+      keypress_xmb(newkeys);
+    else if (!spop.pop_num)
       keyfns[smenu.menu_tab](newkeys);
   }
 }

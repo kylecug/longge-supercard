@@ -781,6 +781,22 @@ assets_start:
   icons_end:
   .balign 4
 
+  .ascii "XMBI"                                        @ XMB menu category icons (32x32), apultra compressed
+  .word (xmbi_end - xmbi_start)
+  xmbi_start:
+    .incbin "res/xmb.bin.comp"
+  xmbi_end:
+  .balign 4
+
+  #ifdef BUNDLE_FONT10
+  .ascii "PYIN"                                        @ First pinyin letter of the CJK characters, apultra compressed
+  .word (pyin_end - pyin_start)
+  pyin_start:
+    .incbin "res/pinyin.bin.comp"
+  pyin_end:
+  .balign 4
+  #endif
+
   .word 0               @ End of asset list
   .word 0
 assets_end:

@@ -10,6 +10,7 @@ src/autogen/*
 *.i
 res/gbk2uni.bin
 res/icons.bin
+res/xmb.bin
 *.head
 
 # API keys (never commit)

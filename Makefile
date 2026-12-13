@@ -39,7 +39,7 @@ else ifeq ($(BOARD),sd)
 else ifeq ($(BOARD),chis)
   GLOBAL_DEFINES += -DSUPPORT_NORGAMES -DSUPERCHIS_IO -DFONTS_EXT -DBUNDLE_FONT10
   # Second (smaller) font, compressed, picked in the settings (see rom_boot.S)
-  BIFONTFILES = res/fonts-ext-10px.pack.comp res/gbk2uni.bin.comp
+  BIFONTFILES = res/fonts-ext-10px.pack.comp res/gbk2uni.bin.comp res/pinyin.bin.comp
   BUNDLE_GBC_EMULATOR = 1
   BUNDLE_OTHER_EMULATORS = 1
   # Can't be over 2MiB (hardlimit)
@@ -51,7 +51,7 @@ endif
 
 FWBINFILES=firmware.ewram.gba res/patches.db res/fonts.pack
 # Menu graphics and tables bundled as assets (see rom_boot.S), unpacked when needed
-UIASSETS=res/icons.bin.comp
+UIASSETS=res/icons.bin.comp res/xmb.bin.comp
 
 ifeq ($(ENABLE_DISK_LOGGING),1)
   PAYLOADFLAGS += -DENABLE_DISK_LOGGING
@@ -259,6 +259,17 @@ res/icons.bin:	src/res/icons.h tools/icons-bin.c
 res/icons.bin.comp:	res/icons.bin apultra.elf
 	./apultra.elf $< $@
 
+# XMB category icons (an asset)
+res/xmb.bin:	tools/xmb-icons.py
+	python3 tools/xmb-icons.py $@
+
+res/xmb.bin.comp:	res/xmb.bin apultra.elf
+	./apultra.elf $< $@
+
+# First pinyin letters (res/pinyin.bin is committed, made by tools/pinyin-table.py)
+res/pinyin.bin.comp:	res/pinyin.bin apultra.elf
+	./apultra.elf $< $@
+
 # GBK -> Unicode table of the text reader
 res/gbk2uni.bin:	tools/gbk-table.py
 	./tools/gbk-table.py $@
@@ -276,5 +287,5 @@ upkr.elf:	tools/upkr.cc
 	g++ -o $@ $< -O3 -ffast-math
 
 clean:
-	rm -f ldscripts/*.i *.gba *.elf *.payload *.head *.map res/*.comp res/gbk2uni.bin res/icons.bin emu/*.comp *.comp src/autogen/*
+	rm -f ldscripts/*.i *.gba *.elf *.payload *.head *.map res/*.comp res/gbk2uni.bin res/icons.bin res/xmb.bin emu/*.comp *.comp src/autogen/*
 
