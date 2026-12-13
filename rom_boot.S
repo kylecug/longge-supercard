@@ -774,6 +774,13 @@ assets_start:
   .balign 4
   #endif
 
+  .ascii "ICON"                                        @ Menu icon tiles (16x16 8bpp), apultra compressed
+  .word (icons_end - icons_start)
+  icons_start:
+    .incbin "res/icons.bin.comp"
+  icons_end:
+  .balign 4
+
   .word 0               @ End of asset list
   .word 0
 assets_end:

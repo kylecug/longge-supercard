@@ -2358,9 +2358,6 @@ static void tile_gfx_init(void) {
       buf[SPR8_PIX(1, x, y)] = OPAL_THUMB;
   dma_memcpy16(&OBJ_LO_TILES[SPR_THUMB * 32], buf, 64 / 2);
   art_spr_gen = ~0U;
-
-  dma_memcpy16(MEM_VRAM_OBJS, icons_img, sizeof(icons_img) / 2);
-  dma_memset16(&MEM_VRAM_OBJS[63 * 256], dup8(SEL_COLOR), 256 / 2);
 }
 
 // The list selection bar: 32x16 pieces (left end, middle ones, right end), behind the list texts.
@@ -6092,8 +6089,13 @@ void menu_init(int sram_testres) {
 
   smenu.menu_tab = MENUTAB_RECENT;
 
-  // Load icons into VRAM
-  dma_memcpy16(MEM_VRAM_OBJS, icons_img, sizeof(icons_img) / 2);
+  // Load icons into VRAM (bundled compressed as an asset; nothing else writes there, the bitmap
+  // mode uses the same address for them)
+  set_supercard_mode(MAPPED_SDRAM, true, false);
+  const void *icp = get_vfile_ptr("ICON");
+  if (icp)
+    apunpack16((const uint8_t*)icp, (uint8_t*)MEM_VRAM_OBJS);
+  set_supercard_mode(MAPPED_SDRAM, true, true);
   dma_memcpy16(&MEM_PALETTE[256], icons_pal, sizeof(icons_pal) / 2);
   // Generate some icons (selector)
   dma_memset16(&MEM_VRAM_OBJS[63 * 256], dup8(SEL_COLOR), 256 / 2);

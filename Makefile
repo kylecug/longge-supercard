@@ -50,6 +50,8 @@ else
 endif
 
 FWBINFILES=firmware.ewram.gba res/patches.db res/fonts.pack
+# Menu graphics and tables bundled as assets (see rom_boot.S), unpacked when needed
+UIASSETS=res/icons.bin.comp
 
 ifeq ($(ENABLE_DISK_LOGGING),1)
   PAYLOADFLAGS += -DENABLE_DISK_LOGGING
@@ -189,7 +191,7 @@ INFILES=src/gba_ewram_crt0.S \
         src/fonts/font_render.c \
         ${FATFSFILES}
 
-all:	$(FWBINFILES) $(BIEMUFILES) $(BIFONTFILES) directsave.payload ingame_trampoline.payload
+all:	$(FWBINFILES) $(BIEMUFILES) $(BIFONTFILES) $(UIASSETS) directsave.payload ingame_trampoline.payload
 	# Wrap the firmware around a ROM->EWRAM loader
 	$(CC) $(CFLAGS) -o firmware.elf rom_boot.S -T ldscripts/gba_romboot.ld -nostartfiles -nostdlib -Wl,--defsym,MAX_FLASH_SIZE=$(MAXFSIZE)K
 	$(OBJCOPY) --output-target=binary firmware.elf superfw.gba
@@ -250,6 +252,13 @@ firmware.ewram.gba.comp:	firmware.ewram.gba ./upkr.elf
 %.pack.comp:	%.pack apultra.elf
 	./apultra.elf $< $@
 
+# Menu icon tiles (an asset, they don't take EWRAM)
+res/icons.bin:	src/res/icons.h tools/icons-bin.c
+	gcc -O1 -o icons-bin.elf tools/icons-bin.c && ./icons-bin.elf $@
+
+res/icons.bin.comp:	res/icons.bin apultra.elf
+	./apultra.elf $< $@
+
 # GBK -> Unicode table of the text reader
 res/gbk2uni.bin:	tools/gbk-table.py
 	./tools/gbk-table.py $@
@@ -267,5 +276,5 @@ upkr.elf:	tools/upkr.cc
 	g++ -o $@ $< -O3 -ffast-math
 
 clean:
-	rm -f ldscripts/*.i *.gba *.elf *.payload *.head *.map res/*.comp res/gbk2uni.bin emu/*.comp *.comp src/autogen/*
+	rm -f ldscripts/*.i *.gba *.elf *.payload *.head *.map res/*.comp res/gbk2uni.bin res/icons.bin emu/*.comp *.comp src/autogen/*
 
