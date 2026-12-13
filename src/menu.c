@@ -85,6 +85,7 @@ enum {
 #endif
   POPUP_TEXT,                  // Text reader (.txt files)
   POPUP_IMAGE,                 // Image viewer (.bmp files)
+  POPUP_COVERS,                // Cover grid of the current game tab (full screen)
   POPUP_SYSTEM,                // START window: settings groups, tools and info (tabs, L/R switch)
 };
 
@@ -323,6 +324,7 @@ static struct {
 enum {
   ToolsPlayStats = 0,
   ToolsSaveBak,
+  ToolsCovers,
   ToolsSDRAMTest,
   ToolsSRAMTest,
   ToolsBatteryTest,
@@ -334,6 +336,7 @@ enum {
   ToolsReboot,      // (after a change that needs it, like the font size)
   ToolsMAX,
 };
+static void covers_open(void);
 
 enum {
   SettTitle1 = 0,
@@ -648,10 +651,13 @@ t_sdram_state *sdr_state = (t_sdram_state*)0x08000000;
 // The extra lists live at the end of the scratch area (there is no room left elsewhere). Only a
 // firmware image over 1.5MiB loaded for flashing reaches them (they are reloaded then).
 #define XAREA_SIZE  (512*1024)
+#define CV_SLOTS    32              // Cover grid: thumbnails kept (four pages)
+#define CV_TW       48              // Thumbnail size (square, the cover fits inside)
 typedef struct {
   t_xentry favs[FAV_MAX];                              // Favorites
   t_xentry xl[XLIST_MAX];                              // Rows of the full page list
   uint32_t xwork[8 * 1024];                            // Work area of the extra lists
+  uint8_t cthumb[CV_SLOTS][CV_TW * CV_TW];             // Cover grid: the thumbnails (a ring cache)
 } t_xarea;
 _Static_assert (sizeof(t_xarea) <= XAREA_SIZE, "extra lists area too big");
 #define XA          ((t_xarea*)&sdr_state->scratch[scratch_mem_size - XAREA_SIZE])
@@ -3596,7 +3602,7 @@ SIZE_OPT static void render_sys_info(volatile uint8_t *frame) {
 // (the first two are the fork's, the others keep the order of their messages)
 static unsigned tools_msg(unsigned i) {
   return i == ToolsPlayStats ? MSG_TOOLS_STATS : i == ToolsSaveBak ? MSG_TOOLS_SAVBAK :
-         MSG_TOOLS0_SDRAM + i - ToolsSDRAMTest;
+         i == ToolsCovers ? MSG_TOOLS_COVERS : MSG_TOOLS0_SDRAM + i - ToolsSDRAMTest;
 }
 
 SIZE_OPT static void render_sys_tools(volatile uint8_t *frame) {
@@ -3942,23 +3948,32 @@ static bool art_read_header(const char *path, char *code, uint8_t *ver, uint32_t
   return art_code_valid(code);
 }
 
-// Loads a picture (.img file) into art_pix and the palette. False if it can't be used.
-static bool art_load_path(const char *path) {
+// Reads a picture (.img file): the pixels to pix (ART_MAX_W * ART_MAX_H bytes), the colors to pal.
+static bool art_read_raw(const char *path, uint8_t *pix, uint16_t *pal, unsigned *pw, unsigned *ph,
+                         unsigned *pn, bool *ptransp) {
   FIL fd;
   if (FR_OK != f_open(&fd, path, FA_READ))
     return false;
 
   uint32_t hdr[3];
-  uint32_t palbuf[ART_MAX_COLORS / 2];
   UINT rd = 0;
   bool ok = FR_OK == f_read(&fd, hdr, sizeof(hdr), &rd) && rd == sizeof(hdr) && hdr[0] == 0x41574653;   // "SFWA"
   const unsigned w = hdr[1] & 0xFFFF, h = hdr[1] >> 16, n = hdr[2] & 0xFFFF;
-  const bool transp = (hdr[2] >> 16) & 1;     // Palette index 0 is see-through
   ok = ok && w >= 2 && w <= ART_MAX_W && !(w & 1) && h >= 1 && h <= ART_MAX_H && n >= 1 && n <= ART_MAX_COLORS;
-  ok = ok && FR_OK == f_read(&fd, palbuf, n * 2, &rd) && rd == n * 2;
-  ok = ok && FR_OK == f_read(&fd, art_pix, w * h, &rd) && rd == w * h;
+  ok = ok && FR_OK == f_read(&fd, pal, n * 2, &rd) && rd == n * 2;
+  ok = ok && FR_OK == f_read(&fd, pix, w * h, &rd) && rd == w * h;
   f_close(&fd);
-  if (!ok)
+  *pw = w; *ph = h; *pn = n;
+  *ptransp = (hdr[2] >> 16) & 1;     // Palette index 0 is see-through
+  return ok;
+}
+
+// Loads a picture (.img file) into art_pix and the palette. False if it can't be used.
+static bool art_load_path(const char *path) {
+  uint32_t palbuf[ART_MAX_COLORS / 2];
+  unsigned w, h, n;
+  bool transp;
+  if (!art_read_raw(path, art_pix, (uint16_t*)palbuf, &w, &h, &n, &transp))
     return false;
 
   for (unsigned i = 0; i < w * h; i++)
@@ -3986,7 +4001,7 @@ static bool art_load_file(const char *code) {
 // What to show when there is no cover: a picture of the console of the file type (see
 // tools/system-art.py), icons for saves, firmware, other files and folders. Always sets a text
 // label, which gets drawn if the picture is missing too (so the panel is never empty).
-static void art_load_fallback(const char *fname, bool isdir) {
+static const char *art_sys(const char *fname, bool isdir, char *label) {
   static const struct { const char *ext; const char *sys; } types[] = {
     {"gba", "gba"}, {"agb", "gba"}, {"gb", "gb"}, {"gbc", "gbc"}, {"nes", "nes"}, {"sms", "sms"},
     {"gg", "gg"}, {"sg", "sg"}, {"sv", "sv"}, {"ngp", "ngp"}, {"ngc", "ngc"}, {"pce", "pce"},
@@ -4004,11 +4019,14 @@ static void art_load_fallback(const char *fname, bool isdir) {
   const char *lbl = isdir ? "DIR" : (ext && strlen(ext) <= 5) ? ext : "FILE";
   unsigned i = 0;
   for (; lbl[i] && i < sizeof(art.label) - 1; i++)
-    art.label[i] = (lbl[i] >= 'a' && lbl[i] <= 'z') ? lbl[i] - 32 : lbl[i];
-  art.label[i] = 0;
+    label[i] = (lbl[i] >= 'a' && lbl[i] <= 'z') ? lbl[i] - 32 : lbl[i];
+  label[i] = 0;
+  return sys;
+}
 
+static void art_load_fallback(const char *fname, bool isdir) {
   char path[48];
-  npf_snprintf(path, sizeof(path), SUPERFW_DIR "/art/sys/%s.img", sys);
+  npf_snprintf(path, sizeof(path), SUPERFW_DIR "/art/sys/%s.img", art_sys(fname, isdir, art.label));
   art.loaded = art_load_path(path);
 }
 
@@ -4142,8 +4160,9 @@ extern const uint16_t keyrep;
 // entry once the cursor rests (the D-pad let go, then a few frames). Returns true when the screen
 // has to be redrawn.
 static bool img_background(void);
+static bool covers_background(void);
 bool menu_background(void) {
-  if (img_background())
+  if (img_background() || covers_background())
     return true;
   // Text reader auto page turn
   if (spop.pop_num == POPUP_TEXT && txt_auto && !tmenu.open && !spop.alert_msg &&
@@ -5695,6 +5714,8 @@ static void drop_objs_in(int l, int t, int r, int b) {
   objnum = n;
 }
 
+#include "menu_covers.inc.c"
+
 static const struct {
   const t_mrender_fn render;
   const int max_submenu;
@@ -5711,6 +5732,7 @@ static const struct {
   #endif
   { render_text_popup,     1 },
   { render_image_popup,    1 },
+  { render_covers,         1 },
   { render_system,         1, SYS_LEFT, SW_TOP },
 };
 
@@ -5942,7 +5964,8 @@ void menu_render(unsigned fcnt) {
     render_busy = true;     // The cooldown counts rendered frames
   }
 
-  const bool bitmap = spop.pop_num == POPUP_TEXT || spop.pop_num == POPUP_IMAGE;
+  const bool bitmap = spop.pop_num == POPUP_TEXT || spop.pop_num == POPUP_IMAGE ||
+                      spop.pop_num == POPUP_COVERS;
   if (bitmap && tilemode)
     video_bitmap();
   else if (!bitmap && !tilemode)
@@ -6977,6 +7000,8 @@ SIZE_OPT static void keypress_popup_filemgr(unsigned newkeys) {
 }
 
 static void keypress_menu_recent(unsigned newkeys) {
+  if ((newkeys & KEY_BUTTB) && smenu.recent.maxentries)
+    covers_open();
   if (smenu.recent.maxentries) {
     if (newkeys & KEY_BUTTUP)
       smenu.recent.selector = MAX(0, smenu.recent.selector - 1);
@@ -7287,6 +7312,8 @@ SIZE_OPT static void keypress_menu_tools(unsigned newkeys) {
       tools_open_stats();
     else if (smenu.tools.selector == ToolsSaveBak)
       tools_open_bakgames();
+    else if (smenu.tools.selector == ToolsCovers)
+      covers_open();
     if (smenu.tools.selector == ToolsSDRAMTest) {
       // Performs a test on the SRAM/SDRAM, ensure they are fine.
       set_supercard_mode(MAPPED_SDRAM, true, false);
@@ -7658,7 +7685,7 @@ static void menu_keypress_inner(unsigned newkeys) {
     }
 
     // Close pop-up on B button (the text reader menu handles it itself).
-    if ((newkeys & KEY_BUTTB) && !(spop.pop_num == POPUP_TEXT && tmenu.open)) {
+    if ((newkeys & KEY_BUTTB) && !(spop.pop_num == POPUP_TEXT && tmenu.open) && spop.pop_num != POPUP_COVERS) {
       if (spop.pop_num == POPUP_TEXT)
         text_close();       // (remembers the reading position)
       if (spop.pop_num == POPUP_IMAGE)
@@ -7678,6 +7705,7 @@ static void menu_keypress_inner(unsigned newkeys) {
         #endif
         keypress_popup_text,
         keypress_popup_image,
+        keypress_popup_covers,
         keypress_popup_system,
       };
       keyfns[spop.pop_num](newkeys);
