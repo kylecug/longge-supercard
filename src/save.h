@@ -49,6 +49,8 @@ bool write_save_sram(const char *fn);
 
 // Writes an SRAM file to disk, maintaining backups and whatnot.
 bool write_save_sram_rotate(const char *templ_fn, unsigned max_backups);
+// Rotates the backups and moves <templ>.tmp.sav into place as the new <templ>.sav
+bool rotate_savefile(const char *templ_fn, unsigned max_backups);
 
 // Write a .sav file to disk, using a temp file and a rename.
 bool write_save_sram_safe_overwrite(const char *templ_fn);
