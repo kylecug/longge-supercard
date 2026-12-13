@@ -1,5 +1,5 @@
-> **Longge SC**（仓库 `longge-supercard`）：这是 SuperFW 的一个非官方中文增强分支（只针对 SuperChis），当前版本 **v0.55 (based on SuperFW 0.24)**。
-> 改了字体、菜单操作、主题和金手指匹配，加了水墨龙开机动画、可切换的 XMB 主界面、文本阅读器、看图、存档备份、截图、封面墙等。
+> **Longge SC**（仓库 `longge-supercard`）：这是 SuperFW 的一个非官方中文增强分支（只针对 SuperChis），当前版本 **v0.56 (based on SuperFW 0.24)**。
+> 改了字体、菜单操作、主题和金手指匹配，加了水墨龙开机动画、可切换的 XMB 主界面、文本阅读器、看图、存档备份、截图、收藏等。
 > 功能说明见 [FORK.md](FORK.md)，每一版的改动见 [CHANGELOG.md](CHANGELOG.md)。
 > 许可见 [LICENSE](LICENSE)（GPL-3.0-or-later），第三方组件见 [THIRD_PARTY.md](THIRD_PARTY.md)。
 >

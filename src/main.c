@@ -305,8 +305,11 @@ static int main_gba() {
   // Setup the ROM mapping to allow SD driver. Allow SDRAM usage (as buffer)
   set_supercard_mode(MAPPED_SDRAM, true, true);
 
-  // The logo animation (its frames are in the SDRAM assets)
+  // The logo animation (its frames are in the SDRAM assets). The SD interface must be off while
+  // reading them: with it on, the upper 16MiB (where the assets live) reads back its registers.
+  set_supercard_mode(MAPPED_SDRAM, true, false);
   boot_logo_anim();
+  set_supercard_mode(MAPPED_SDRAM, true, true);
   use_defaults |= defaults_key_held();
 
   // This hangs on failure since it is fatal.

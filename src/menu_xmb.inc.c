@@ -258,9 +258,9 @@ SIZE_OPT static void xmb_view_build(unsigned key) {
   art.resolved = false;
 }
 
-// Tools rows: the tools of the START window but the cover grid (a classic page feature), then scan
+// Tools rows: the tools of the START window, then scan
 static unsigned xmb_tool(int i) {
-  return i < ToolsCovers ? (unsigned)i : (unsigned)i + 1;
+  return (unsigned)i;
 }
 
 static int *xmb_selp(void) {
@@ -289,7 +289,7 @@ static int xmb_count(void) {
   case XC_RECENT: return smenu.recent.maxentries;
   case XC_FAVS:   return fav_rows();
   case XC_FILES:  return smenu.browser.dispentries;
-  case XC_TOOLS:  return ToolsMAX;                    // (- cover grid + scan again)
+  case XC_TOOLS:  return ToolsMAX + 1;                // (+ scan again)
   case XC_OTHER:
     if (!xm.scanned)
       xmb_scan_start();

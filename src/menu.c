@@ -84,7 +84,6 @@ enum {
 #endif
   POPUP_TEXT,                  // Text reader (.txt files)
   POPUP_IMAGE,                 // Image viewer (.bmp files)
-  POPUP_COVERS,                // Cover grid of the current game tab (full screen)
   POPUP_SYSTEM,                // START window: settings groups, tools and info (tabs, L/R switch)
 };
 
@@ -323,7 +322,6 @@ static struct {
 enum {
   ToolsPlayStats = 0,
   ToolsSaveBak,
-  ToolsCovers,
   ToolsSDRAMTest,
   ToolsSRAMTest,
   ToolsBatteryTest,
@@ -335,8 +333,6 @@ enum {
   ToolsReboot,      // (after a change that needs it, like the font size)
   ToolsMAX,
 };
-static void covers_open(void);
-
 enum {
   SettTitle1 = 0,
   SettHotkey,
@@ -651,8 +647,6 @@ t_sdram_state *sdr_state = (t_sdram_state*)0x08000000;
 // The extra lists live at the end of the scratch area (there is no room left elsewhere). Only a
 // firmware image over 1.5MiB loaded for flashing reaches them (they are reloaded then).
 #define XAREA_SIZE  (512*1024)
-#define CV_SLOTS    32              // Cover grid: thumbnails kept (four pages)
-#define CV_TW       48              // Thumbnail size (square, the cover fits inside)
 #define XDIR_MAX    256             // XMB: folders the scan visits
 #define XVIEW_MAX   4096            // XMB: rows of a list
 #define XPOOL_SIZE  (112 * 1024)    // XMB: the files found (names)
@@ -666,7 +660,6 @@ typedef struct {
   t_xentry favs[FAV_MAX];                              // Favorites
   t_xentry xl[XLIST_MAX];                              // Rows of the full page list
   uint32_t xwork[8 * 1024];                            // Work area of the extra lists
-  uint8_t cthumb[CV_SLOTS][CV_TW * CV_TW];             // Cover grid: the thumbnails (a ring cache)
   t_libdir dirs[XDIR_MAX];                             // XMB: the folders of the scan
   uint16_t pool[XPOOL_SIZE / 2];                       // XMB: the files found
   uint32_t view[XVIEW_MAX];                            // XMB: rows of the list shown
@@ -1887,17 +1880,33 @@ static void browser_reload_filter() {
 // TODO: Implement filtering (.gba/.rom/.bin... etc) using settings
 static void show_loading(void);
 
+// The "loading" pop-up of a directory change only shows when reading it takes more than a
+// fifth of a second (timer 3 runs at 16.4kHz meanwhile): small folders change without it.
+#define DIRLOAD_TM3D  (*(volatile uint16_t*)0x0400010C)
+#define DIRLOAD_TM3C  (*(volatile uint16_t*)0x0400010E)
+static bool dirload_shown;
+static inline void dirload_poll(void) {
+  if (!dirload_shown && DIRLOAD_TM3D >= 3277) {
+    dirload_shown = true;
+    show_loading();
+  }
+}
+
 SIZE_OPT static void browser_reload() {
   smenu.anim_state = 0;
-  show_loading();      // Reading a directory takes a moment
+  DIRLOAD_TM3C = 0; DIRLOAD_TM3D = 0; DIRLOAD_TM3C = 0x83;   // Counts from 0
+  dirload_shown = false;
 
   unsigned fcount = 0;
   DIR d;
-  if (FR_OK != f_opendir(&d, smenu.browser.cpath))
+  if (FR_OK != f_opendir(&d, smenu.browser.cpath)) {
+    DIRLOAD_TM3C = 0;
     return;   // FIXME: Implement error reporting!
+  }
 
   while (1) {
     FILINFO info;
+    dirload_poll();
     if (f_readdir(&d, &info) != FR_OK || !info.fname[0])
       break;
 
@@ -1916,8 +1925,10 @@ SIZE_OPT static void browser_reload() {
   smenu.browser.filecount = fcount;
 
   // Sort and filter the new list of files/dirs
+  dirload_poll();
   browser_reload_sort();
   browser_reload_filter();
+  DIRLOAD_TM3C = 0;
 }
 
 // Loads NOR game entries so they can be browsed.
@@ -3630,7 +3641,7 @@ SIZE_OPT static void render_sys_info(volatile uint8_t *frame) {
 // (the first two are the fork's, the others keep the order of their messages)
 static unsigned tools_msg(unsigned i) {
   return i == ToolsPlayStats ? MSG_TOOLS_STATS : i == ToolsSaveBak ? MSG_TOOLS_SAVBAK :
-         i == ToolsCovers ? MSG_TOOLS_COVERS : MSG_TOOLS0_SDRAM + i - ToolsSDRAMTest;
+         MSG_TOOLS0_SDRAM + i - ToolsSDRAMTest;
 }
 
 SIZE_OPT static void render_sys_tools(volatile uint8_t *frame) {
@@ -4201,10 +4212,9 @@ extern const uint16_t keyrep;
 // entry once the cursor rests (the D-pad let go, then a few frames). Returns true when the screen
 // has to be redrawn.
 static bool img_background(void);
-static bool covers_background(void);
 static bool xmb_background_work(void);
 bool menu_background(void) {
-  if (img_background() || covers_background() || xmb_background_work())
+  if (img_background() || xmb_background_work())
     return true;
   // Text reader auto page turn
   if (spop.pop_num == POPUP_TEXT && txt_auto && !tmenu.open && !spop.alert_msg &&
@@ -5756,7 +5766,8 @@ static void drop_objs_in(int l, int t, int r, int b) {
   objnum = n;
 }
 
-#include "menu_covers.inc.c"
+static void keypress_menu_recent(unsigned newkeys);
+static void keypress_menu_browse(unsigned newkeys);
 #include "menu_xmb.inc.c"
 
 static const struct {
@@ -5775,7 +5786,6 @@ static const struct {
   #endif
   { render_text_popup,     1 },
   { render_image_popup,    1 },
-  { render_covers,         1 },
   { render_system,         1, SYS_LEFT, SW_TOP },
 };
 
@@ -6007,8 +6017,7 @@ void menu_render(unsigned fcnt) {
     render_busy = true;     // The cooldown counts rendered frames
   }
 
-  const bool fullbmp = spop.pop_num == POPUP_TEXT || spop.pop_num == POPUP_IMAGE ||
-                       spop.pop_num == POPUP_COVERS;
+  const bool fullbmp = spop.pop_num == POPUP_TEXT || spop.pop_num == POPUP_IMAGE;
   const bool xmb = xmb_on();
   const bool bitmap = fullbmp || xmb;
   if (bitmap && tilemode)
@@ -7049,8 +7058,6 @@ SIZE_OPT static void keypress_popup_filemgr(unsigned newkeys) {
 }
 
 static void keypress_menu_recent(unsigned newkeys) {
-  if ((newkeys & KEY_BUTTB) && smenu.recent.maxentries)
-    covers_open();
   if (smenu.recent.maxentries) {
     if (newkeys & KEY_BUTTUP)
       smenu.recent.selector = MAX(0, smenu.recent.selector - 1);
@@ -7091,6 +7098,16 @@ static void keypress_menu_recent(unsigned newkeys) {
       }
     }
     else if (newkeys & KEY_BUTTSEL) {
+      // Stars or un-stars the game (a NOR game has no file to star)
+      const t_rentry *e = &sdr_state->rentries[smenu.recent.selector];
+      #ifdef SUPPORT_NORGAMES
+      if (e->flags & FLAG_RECENT_NOR)
+        spop.alert_msg = msgs[lang_id][MSG_ERR_GENERIC];
+      else
+      #endif
+        fav_toggle(e->fpath);
+    }
+    else if (newkeys & KEY_BUTTB) {
       void recent_del_cb(bool confirm) {
         if (confirm)
           delete_recent_flush(smenu.recent.selector);
@@ -7363,8 +7380,6 @@ SIZE_OPT static void keypress_menu_tools(unsigned newkeys) {
       tools_open_stats();
     else if (smenu.tools.selector == ToolsSaveBak)
       tools_open_bakgames();
-    else if (smenu.tools.selector == ToolsCovers)
-      covers_open();
     if (smenu.tools.selector == ToolsSDRAMTest) {
       // Performs a test on the SRAM/SDRAM, ensure they are fine.
       set_supercard_mode(MAPPED_SDRAM, true, false);
@@ -7736,7 +7751,7 @@ static void menu_keypress_inner(unsigned newkeys) {
     }
 
     // Close pop-up on B button (the text reader menu handles it itself).
-    if ((newkeys & KEY_BUTTB) && !(spop.pop_num == POPUP_TEXT && tmenu.open) && spop.pop_num != POPUP_COVERS) {
+    if ((newkeys & KEY_BUTTB) && !(spop.pop_num == POPUP_TEXT && tmenu.open)) {
       if (spop.pop_num == POPUP_TEXT)
         text_close();       // (remembers the reading position)
       if (spop.pop_num == POPUP_IMAGE)
@@ -7756,7 +7771,6 @@ static void menu_keypress_inner(unsigned newkeys) {
         #endif
         keypress_popup_text,
         keypress_popup_image,
-        keypress_popup_covers,
         keypress_popup_system,
       };
       keyfns[spop.pop_num](newkeys);

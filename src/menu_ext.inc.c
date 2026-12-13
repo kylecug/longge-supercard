@@ -211,8 +211,6 @@ static void open_path(const char *p) {
 
 static void keypress_menu_favs(unsigned newkeys) {
   const int total = fav_rows();
-  if ((newkeys & KEY_BUTTB) && total)
-    covers_open();
   if (total) {
     if (newkeys & KEY_BUTTUP)
       favm.selector = MAX(0, favm.selector - 1);
