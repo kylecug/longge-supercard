@@ -116,7 +116,7 @@ _Static_assert(__builtin_offsetof(t_igmenu, menu_rsize) + 4 <= 256, "menu_rsize 
 
 // Loads the in-game menu at the desired address and size (returns success).
 // addr must be 4 byte aligned.
-void load_ingame_menu(
+SIZE_OPT void load_ingame_menu(
   uint32_t base_addr, uint32_t total_size, bool useds,
   const char* romfn, const char* savefn, const char* statefn,
   bool rtc_patches, unsigned cheats
@@ -534,7 +534,7 @@ unsigned launch_gba_nor(
 
 // Generic-emulator (ie. NES, SMS, ...) loader
 NOINLINE
-unsigned load_extemu_rom(const char *fn, uint32_t fs, const t_emu_loader *ldinfo, progress_fn progress) {
+SIZE_OPT unsigned load_extemu_rom(const char *fn, uint32_t fs, const t_emu_loader *ldinfo, progress_fn progress) {
   FIL fd;
   uint8_t *ptr = (uint8_t*)(GBA_ROM_ADDR);
   if (fs > 8*1024*1024)

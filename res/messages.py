@@ -458,29 +458,29 @@ en_menu_strings = [
   "IMENU_SAVE1_BKP":        "Save to SD (with backup)",
   "IMENU_SAVE2_RST":        "Save and quit to menu",
 
-  "IMENU_SSTATEQ0_SAVE":    "Quick save",
-  "IMENU_SSTATEQ1_LOAD":    "Quick load",
-  "IMENU_SSTATEQ2_WRITE":   "Make persistent",
-
-  "IMENU_SSTATEP0_SAVE":    "Save state",
-  "IMENU_SSTATEP1_LOAD":    "Load state",
-  "IMENU_SSTATEP2_DEL":     "Delete",
-
-  "IMENU_MAKEPER":          "Make persistent",
-  "IMENU_CANCEL":           "Cancel",
-
-  "IMENU_SSTATE_PN":        "Persistent Slot %d",
-  "IMENU_SSTATE_QN":        "Memory Slot %d",
+  "IMENU_SS_QUICK":         "Quick slot (lost on power off)",
+  "IMENU_SS_SD":            "SD slot %u · %s",
+  "IMENU_SS_LATEST":        "latest",
+  "IMENU_SS_BACKUP":        "backup %u",
+  "IMENU_SS_EMPTY":         "Empty",
+  "IMENU_SS_SAVED":         "Saved",
+  "IMENU_SS_AGAIN_OW":      "Press A again to overwrite",
+  "IMENU_SS_AGAIN_DEL":     "Press A again to delete",
+  "IMENU_SS_SAVE":          "Save",
+  "IMENU_SS_LOAD":          "Load",
+  "IMENU_SS_DEL":           "Delete",
+  "IMENU_SS_UNDO":          "Undo the last load",
+  "IMENU_SS_VERHINT":       "L/R: backups",
+  "IMENU_SS_SAVING":        "Saving...",
+  "IMENU_SS_LOADING":       "Loading...",
 
   "IMENU_MSG_SAVEC":        "Save completed",            # igm-alertmsg
   "IMENU_MSG_SAVEERR":      "A save error occured!",     # igm-alertmsg
   "IMENU_MSG_RTCWR":        "RTC data was updated",      # igm-alertmsg
 
-  "IMENU_ST_OVER":          "Overwrite savestate?",      # igm-alertmsg
-  "IMENU_ST_DEL":           "Delete savestate?",         # igm-alertmsg
   "IMENU_QLD_OK":           "Savestate loaded!",         # igm-alertmsg
+  "IMENU_SS_UNDONE":        "Back to before the load",   # igm-alertmsg
   "IMENU_QLD_ERR":          "Invalid savestate!",        # igm-alertmsg
-  "IMENU_WSAV_OK":          "Savestate created!",        # igm-alertmsg
   "IMENU_WSTAF_OK":         "Savestate written!",        # igm-alertmsg
   "IMENU_WSTAF_ERR":        "Error writing file!",       # igm-alertmsg
   "IMENU_WSTAR_ERR":        "Error reading file!",       # igm-alertmsg

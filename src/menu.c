@@ -1454,7 +1454,7 @@ static bool rescue_flash_ok() {
 }
 #endif
 
-static void browser_open_fw_flash(const char *fn, uint32_t fs) {
+SIZE_OPT static void browser_open_fw_flash(const char *fn, uint32_t fs) {
   // A SuperFW firmware update is selected!
   if (!enable_flashing)
     spop.alert_msg = msgs[lang_id][MSG_FWUP_DISABLED];
@@ -2756,7 +2756,7 @@ static void nor_row(volatile uint8_t *frame, int idx, int top, bool sel, bool in
 #endif
 
 // A (drawn) folder and two lines of text, for lists without entries.
-static void draw_empty_state(volatile uint8_t *frame, const char *line1, const char *line2) {
+SIZE_OPT static void draw_empty_state(volatile uint8_t *frame, const char *line1, const char *line2) {
   const unsigned cx = SCREEN_WIDTH / 2;
   fill_rect(frame, cx - 16, 44, 14, 6, FG_COLOR);
   fill_rect(frame, cx - 16, 48, 32, 24, FG_COLOR);
@@ -5661,7 +5661,7 @@ static bool img_kept(void) {
 
 // Decodes the file in SDRAM (turned, fit or original size) and shows it, or takes the kept view.
 // False: it can not.
-static bool image_decode(void) {
+SIZE_OPT static bool image_decode(void) {
   txt_mem(true);
   bool ok = true;
   if (img.orig && img.co) {
@@ -6631,7 +6631,7 @@ static void ui_font_init() {
 
 static uint32_t prev_keys;    // Keys seen on the last poll (defined below)
 
-void menu_init(int sram_testres) {
+SIZE_OPT void menu_init(int sram_testres) {
   // Pick the font (and the list layout that goes with it) before drawing anything.
   ui_font_init();
 

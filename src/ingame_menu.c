@@ -160,12 +160,25 @@ const uint8_t animspd_lut[] = {
   12,   // 48 pix/second
 };
 
-static bool diskst_init = false;
-static int makepers = -1;
-static int state_slot;
 static int num_mem_savestates, num_dsk_savestates;
-static uint8_t memslot_valid[MAX_MEM_SLOTS] = {0};
-static uint8_t diskslot_valid[MAX_DISK_SLOTS] = {0};
+
+// Save states: one quick slot in memory (lost on power off) and the SD slots 1..5. Each SD slot
+// keeps the state and its 3 older copies (every save pushes them up). Before a load, the game as
+// it was goes to a memory slot of its own, so the load can be undone (one step, lost on power off).
+#define SS_SLOTS       (1 + MAX_DISK_SLOTS)   // 0: the quick slot, 1..5: SD
+#define SS_VERS        4                      // SD: the state and its 3 older copies
+#define SS_TMP         SS_VERS                // (the file written before it takes the place)
+#define SS_PTMAGIC     0x5450                 // Header pad: play time (pad[0..1]) is there
+#define SS_UNDO_SLOT   1                      // Memory slot of the undo copy (the quick slot is 0)
+enum { SS_OP_SAVE = 1, SS_OP_LOAD, SS_OP_UNDO };
+static int ss_slot;                           // The slot under the cursor
+static int ss_last = -1;                      // The slot last saved to or loaded from (the cursor starts there)
+static uint8_t ss_ver[SS_SLOTS];              // The copy shown of each SD slot (0: the latest)
+static int32_t ss_info[SS_SLOTS][SS_VERS];    // 0: not read, 1: empty, 2: saved, 3+: saved, played n-3 seconds
+static uint8_t ss_arm;                        // A pressed once: 1 to overwrite, 2 to delete
+static uint8_t ss_busy;                       // An SS_OP, done once its "saving" frame is on screen
+static bool ss_undo;                          // The undo copy is there
+static bool ss_shown;                         // The "saving" frame was drawn
 
 void memory_set16(uint16_t *addr, uint16_t value, unsigned count) {
   while (count--)
@@ -193,6 +206,17 @@ _Static_assert(sizeof(t_savestate_snapshot) == SAVESTATE_SIZE_KB*1024, "Save sta
 
 static inline void* get_memslot_addr(unsigned slotnum) {
   return (void*)(scratch_base + ((slotnum * 388) << 10));
+}
+
+// The play time goes in the header (shown next to the slot)
+static void ss_stamp(t_savestate_header *h) {
+  h->pad[0] = play_secs;
+  h->pad[1] = play_secs >> 16;
+  h->pad[2] = SS_PTMAGIC;
+}
+
+static int32_t ss_hinfo(const t_savestate_header *h) {
+  return h->pad[2] == SS_PTMAGIC ? 3 + (int32_t)(h->pad[0] | h->pad[1] << 16) : 2;
 }
 
 // The save state is a bit all over the place, since entering the menu only
@@ -256,6 +280,7 @@ void take_mem_snapshot(void *buffer) {
   save_ptr->header.signature[1] = SIGNATURE_B;
   save_ptr->header.signature[2] = SIGNATURE_C;
   save_ptr->header.version = SAVESTATE_VERSION;
+  ss_stamp(&save_ptr->header);
 }
 
 bool write_rom_buffer(FIL *fd, const void *buffer, unsigned size, void *tmpbuf) {
@@ -298,6 +323,7 @@ bool writefd_mem_snapshot(FIL *fd) {
   tmp.header.signature[1] = SIGNATURE_B;
   tmp.header.signature[2] = SIGNATURE_C;
   tmp.header.version = SAVESTATE_VERSION;
+  ss_stamp(&tmp.header);
   if (FR_OK != f_write(fd, &tmp.header, sizeof(tmp.header), &wrbytes) || wrbytes != sizeof(tmp.header))
     return false;
 
@@ -365,11 +391,6 @@ bool writefd_mem_snapshot(FIL *fd) {
   return true;
 }
 
-// Writes an in-memory state to disk. The format is the same, so a simple write is enough.
-bool writefd_mem_snapshot_clone(FIL *fd, const void *buffer, unsigned size) {
-  uint32_t tmp[1024/4];
-  return write_rom_buffer(fd, buffer, size, tmp);
-}
 
 
 bool load_mem_snapshot(const void *buffer) {
@@ -878,56 +899,72 @@ static void draw_icon(uint8_t *fb, unsigned iconn, unsigned x, unsigned y) {
     memory_copy16((uint16_t*)&fb[x + (y + i) * SCREEN_WIDTH], (uint16_t*)&menu_icons[iconn][i][0], 8);
 }
 
-void draw_states_menu(uint8_t *fb, unsigned framen) {
-  char tmp[64];
-  int max_state = makepers >= 0 ? 0 : num_mem_savestates;
-
-  for (int o = -2; o <= 2; o++) {
-    int sln = state_slot + o;
-    if (sln >= max_state || sln < -num_dsk_savestates)
-      continue;
-
-    unsigned xpoint = SCREEN_WIDTH / 2 + (o * 40) - 8;
-    round_box(fb, xpoint - 7, xpoint + 24, 58, 86, o ? FG_COLOR : HI_COLOR, -1);
-    unsigned iconn = sln >= 0 ? (memslot_valid[sln] ? MEM_ICON : MEM_ICON_DISABLED) :
-                                (diskslot_valid[-sln - 1] ? DISK_ICON : DISK_ICON_DISABLED);
-
-    draw_icon(fb, iconn, xpoint, 64);
-  }
-  if (state_slot < max_state - 3)
-    draw_text("⯈", fb, SCREEN_WIDTH - 20, 64, FG_COLOR);
-  if (state_slot >= -num_dsk_savestates + 3)
-    draw_text("⯇", fb, 12, 64, FG_COLOR);
-
-  if (state_slot < 0) {
-    npf_snprintf(tmp, sizeof(tmp), msgs[ingame_menu_lang][IMENU_SSTATE_PN], -state_slot);
-    draw_text_center(tmp,  fb, SCREEN_WIDTH / 2, 34, HI_COLOR);
-
-    if (makepers >= 0) {
-      copt = copt & 1;
-      draw_text_center(msgs[ingame_menu_lang][IMENU_MAKEPER], fb, SCREEN_WIDTH / 2, 95 + 18*0, HI_COLOR);
-      draw_text_center(msgs[ingame_menu_lang][IMENU_CANCEL],  fb, SCREEN_WIDTH / 2, 95 + 18*1, HI_COLOR);
-    } else {
-      draw_text_center(msgs[ingame_menu_lang][IMENU_SSTATEP0_SAVE],  fb, SCREEN_WIDTH / 2, 95 + 18*0, HI_COLOR);
-      draw_text_center(msgs[ingame_menu_lang][IMENU_SSTATEP1_LOAD],  fb, SCREEN_WIDTH / 2, 95 + 18*1,
-                       (diskslot_valid[-state_slot - 1] ? HI_COLOR : SH_COLOR));
-      draw_text_center(msgs[ingame_menu_lang][IMENU_SSTATEP2_DEL],   fb, SCREEN_WIDTH / 2, 95 + 18*2,
-                       (diskslot_valid[-state_slot - 1] ? HI_COLOR : SH_COLOR));
-    }
-  } else {
-    npf_snprintf(tmp, sizeof(tmp), msgs[ingame_menu_lang][IMENU_SSTATE_QN], state_slot + 1);
-    draw_text_center(tmp,  fb, SCREEN_WIDTH / 2, 34, HI_COLOR);
-
-    draw_text_center(msgs[ingame_menu_lang][IMENU_SSTATEQ0_SAVE],  fb, SCREEN_WIDTH / 2, 95 + 18*0, HI_COLOR);
-    draw_text_center(msgs[ingame_menu_lang][IMENU_SSTATEQ1_LOAD],  fb, SCREEN_WIDTH / 2, 95 + 18*1,
-                     (memslot_valid[state_slot] ? HI_COLOR : SH_COLOR));
-    draw_text_center(msgs[ingame_menu_lang][IMENU_SSTATEQ2_WRITE], fb, SCREEN_WIDTH / 2, 95 + 18*2,
-                     (memslot_valid[state_slot] ? HI_COLOR : SH_COLOR));
-  }
-
-  selbarpos = 95 + 18*copt;
+static bool ss_has(unsigned sl) {
+  return sl ? num_dsk_savestates > 0 : num_mem_savestates > 0;
 }
 
+static bool ss_saved(unsigned sl) {
+  return ss_info[sl][sl ? ss_ver[sl] : 0] >= 2;
+}
+
+#define SS_BOX_Y    46          // Save states: the row of slots, the line under it, the options
+#define SS_INFO_Y   74
+#define SS_OPT_Y    92
+#define SS_OPT_DY   16
+
+void draw_states_menu(uint8_t *fb, unsigned framen) {
+  char tmp[64];
+  const unsigned sl = ss_slot, v = sl ? ss_ver[sl] : 0;
+
+  // The slot's name (and which copy), the row of slots
+  if (sl) {
+    char vs[24];
+    if (v)
+      npf_snprintf(vs, sizeof(vs), msgs[ingame_menu_lang][IMENU_SS_BACKUP], v);
+    npf_snprintf(tmp, sizeof(tmp), msgs[ingame_menu_lang][IMENU_SS_SD], sl,
+                 v ? vs : msgs[ingame_menu_lang][IMENU_SS_LATEST]);
+  }
+  draw_text_center(sl ? tmp : msgs[ingame_menu_lang][IMENU_SS_QUICK], fb, SCREEN_WIDTH / 2, 28, HI_COLOR);
+  for (unsigned i = 0; i < SS_SLOTS; i++) {
+    if (!ss_has(i))
+      continue;
+    const unsigned x = 13 + i * 36;
+    round_box(fb, x, x + 33, SS_BOX_Y, SS_BOX_Y + 22, i == sl ? HI_COLOR : FG_COLOR, -1);
+    const bool full = ss_info[i][0] >= 2;
+    draw_icon(fb, i ? (full ? DISK_ICON : DISK_ICON_DISABLED) : (full ? MEM_ICON : MEM_ICON_DISABLED), x + 4, SS_BOX_Y + 3);
+    if (i) {
+      npf_snprintf(tmp, sizeof(tmp), "%u", i);
+      draw_text(tmp, fb, x + 23, SS_BOX_Y + 4, i == sl ? HI_COLOR : FG_COLOR);
+    }
+  }
+
+  // Empty / saved (play time), or what a second A does
+  const int32_t inf = ss_info[sl][v];
+  const char *info = msgs[ingame_menu_lang][ss_arm == 1 ? IMENU_SS_AGAIN_OW : ss_arm == 2 ? IMENU_SS_AGAIN_DEL :
+                                            inf >= 2 ? IMENU_SS_SAVED : IMENU_SS_EMPTY];
+  if (!ss_arm && inf >= 3 + 60) {
+    npf_snprintf(tmp, sizeof(tmp), msgs[ingame_menu_lang][IMENU_PLAYTIME], (inf - 3) / 3600, ((inf - 3) / 60) % 60);
+    info = tmp;
+  }
+  draw_text_center(info, fb, SCREEN_WIDTH / 2, SS_INFO_Y, ss_arm ? HI_COLOR : FG_COLOR);
+
+  const bool av[4] = { true, ss_saved(sl), ss_saved(sl), ss_undo };
+  static const uint8_t lbl[4] = { IMENU_SS_SAVE, IMENU_SS_LOAD, IMENU_SS_DEL, IMENU_SS_UNDO };
+  for (unsigned i = 0; i < 4; i++)
+    draw_text(msgs[ingame_menu_lang][lbl[i]], fb, 24, SS_OPT_Y + SS_OPT_DY * i, av[i] ? HI_COLOR : SH_COLOR);
+  if (sl)
+    draw_text(msgs[ingame_menu_lang][IMENU_SS_VERHINT], fb,
+              BAR_X1 - 8 - font_width(msgs[ingame_menu_lang][IMENU_SS_VERHINT]), SS_OPT_Y + SS_OPT_DY * 3, SH_COLOR);
+
+  if (ss_busy) {
+    ss_shown = true;
+    round_box(fb, 40, SCREEN_WIDTH - 40, SCREEN_HEIGHT / 2 - 14, SCREEN_HEIGHT / 2 + 14, HI_COLOR, FG_COLOR);
+    draw_text_center(msgs[ingame_menu_lang][ss_busy == SS_OP_SAVE ? IMENU_SS_SAVING : IMENU_SS_LOADING],
+                     fb, SCREEN_WIDTH / 2, SCREEN_HEIGHT / 2 - 6, HI_COLOR);
+    selbarpos = NOSELBAR;
+  } else
+    selbarpos = SS_OPT_Y + SS_OPT_DY * copt;
+}
 
 enum { MenuMain = 0, MenuReset = 1, MenuSave = 2, MenuSState = 3, MenuRTC = 4, MenuCheats = 5, MenuGuide = 6, MenuImage = 7 };
 typedef void(*menu_draw_fn)(uint8_t *fb, unsigned framen);
@@ -966,20 +1003,37 @@ bool action_save_menu() {
   return false;
 }
 
-bool action_sstate_menu() {
-  bool havess = num_mem_savestates || num_dsk_savestates;
-  if (havess) {
-    if (num_dsk_savestates && !diskst_init) {
-      // Check if the files actually exist
-      for (unsigned i = 0; i < num_dsk_savestates; i++) {
-        char tmp[256];
-        npf_snprintf(tmp, sizeof(tmp), "%s.%d.state", savestate_pattern, i + 1);
-        diskslot_valid[i] = check_file_exists(tmp);
-      }
-      diskst_init = true;
-    }
+// The file of an SD slot's copy (v: 0 the latest, 1..3 older ones, SS_TMP while writing)
+static void ss_path(char *fn, unsigned sl, unsigned v) {
+  static const char *const sfx[] = { "", ".bak1", ".bak2", ".bak3", ".tmp" };
+  npf_snprintf(fn, 256, "%s.%u.state%s", savestate_pattern, sl, sfx[v]);
+}
 
-    makepers = -1;
+// Reads whether an SD slot's copy is there, and its play time (the card is mapped)
+static void ss_read(unsigned sl, unsigned v) {
+  char fn[256];
+  FIL fd;
+  ss_path(fn, sl, v);
+  int32_t r = 1;
+  if (FR_OK == f_open(&fd, fn, FA_READ)) {
+    t_savestate_header h;
+    UINT rd;
+    r = (FR_OK == f_read(&fd, &h, sizeof(h), &rd) && rd == sizeof(h)) ? ss_hinfo(&h) : 2;
+    f_close(&fd);
+  }
+  ss_info[sl][v] = r;
+}
+
+bool action_sstate_menu() {
+  if (num_mem_savestates || num_dsk_savestates) {
+    if (num_dsk_savestates)
+      for (unsigned i = 1; i < SS_SLOTS; i++) {
+        ss_read(i, 0);
+        if (ss_ver[i])
+          ss_read(i, ss_ver[i]);
+      }
+    ss_slot = (ss_last >= 0 && ss_has(ss_last)) ? ss_last : num_mem_savestates ? 0 : 1;
+    ss_arm = 0;
     submenu = MenuSState;
     copt = 0;
   }
@@ -1077,134 +1131,147 @@ bool action_menu_back() {
   return false;
 }
 
-void save_memstate() {
-  set_supercard_mode(MAPPED_SDRAM, true, false);
-  take_mem_snapshot(get_memslot_addr(state_slot));
-  memslot_valid[state_slot] = 1;
-  popup.msg = msgs[ingame_menu_lang][IMENU_WSAV_OK];
-}
-
-// Saves a disk state, capable of "cloning" an in-memory state.
-void save_diskstate() {
-  set_supercard_mode(MAPPED_SDRAM, true, true);
-
-  FIL fd;
-  char fn[256];
-  npf_snprintf(fn, sizeof(fn), "%s.%d.state", savestate_pattern, -state_slot);
+// Writes the game to an SD slot: to a new file first, then the older copies move up one place
+// (the oldest goes) and the new file takes the slot.
+static bool ss_write(unsigned sl) {
+  char fn[256], fn2[256];
+  ss_path(fn, sl, SS_TMP);
   create_paths(fn);
-  if (FR_OK == f_open(&fd, fn, FA_WRITE | FA_CREATE_ALWAYS)) {
-    bool success = (makepers >= 0) ? writefd_mem_snapshot_clone(&fd, get_memslot_addr(makepers), sizeof(t_savestate_snapshot))
-                                   : writefd_mem_snapshot(&fd);
-    if (success) {
-      popup.msg = msgs[ingame_menu_lang][IMENU_WSTAF_OK];
-      diskslot_valid[-state_slot - 1] = 1;
-    } else {
-      popup.msg = msgs[ingame_menu_lang][IMENU_WSTAF_ERR];
-    }
-    f_close(&fd);
-  } else {
-    popup.msg = msgs[ingame_menu_lang][IMENU_WSTAF_ERR];
+  FIL fd;
+  bool ok = FR_OK == f_open(&fd, fn, FA_WRITE | FA_CREATE_ALWAYS);
+  if (ok) {
+    ok = writefd_mem_snapshot(&fd);
+    ok = (FR_OK == f_close(&fd)) && ok;
   }
-
-  if (makepers >= 0)
-    state_slot = makepers;
-  makepers = -1;
+  if (!ok) {
+    f_unlink(fn);
+    return false;
+  }
+  for (int v = SS_VERS - 1; v >= 0; v--) {
+    ss_path(fn, sl, v);
+    if (v == SS_VERS - 1)
+      f_unlink(fn);
+    else {
+      ss_path(fn2, sl, v + 1);
+      f_rename(fn, fn2);
+    }
+    ss_info[sl][v] = v ? ss_info[sl][v - 1] : 0;
+  }
+  ss_path(fn2, sl, SS_TMP);
+  ss_path(fn, sl, 0);
+  ok = FR_OK == f_rename(fn2, fn);
+  ss_read(sl, 0);
+  ss_ver[sl] = 0;
+  return ok;
 }
 
-bool state_save() {
-  if (makepers >= 0) {
-    // Copy the memory slot into this persistent slot.
-    if (diskslot_valid[-state_slot - 1]) {
-      popup.msg = msgs[ingame_menu_lang][IMENU_ST_OVER];
-      popup.callback = save_diskstate;
-    }
-    else
-      save_diskstate();
-  } else {
-    if (state_slot >= 0) {
-      if (memslot_valid[state_slot]) {
-        popup.msg = msgs[ingame_menu_lang][IMENU_ST_OVER];
-        popup.callback = save_memstate;
-      }
-      else
-        save_memstate();
+// The work of A that takes a moment: done once the frame that says so is on screen (the card is mapped)
+static void ss_run(void) {
+  const unsigned sl = ss_slot, op = ss_busy;
+  ss_busy = 0;
+  if (op != SS_OP_UNDO)
+    ss_last = sl;
+  bool ok;
+  if (op == SS_OP_SAVE) {
+    if (sl) {
+      ok = ss_write(sl);
+      popup.msg = msgs[ingame_menu_lang][ok ? IMENU_WSTAF_OK : IMENU_WSTAF_ERR];
     } else {
-      if (diskslot_valid[-state_slot - 1]) {
-        popup.msg = msgs[ingame_menu_lang][IMENU_ST_OVER];
-        popup.callback = save_diskstate;
-      }
-      else
-        save_diskstate();
+      set_supercard_mode(MAPPED_SDRAM, true, false);
+      take_mem_snapshot(get_memslot_addr(0));
+      ss_info[0][0] = ss_hinfo(&((t_savestate_snapshot*)get_memslot_addr(0))->header);
+      set_supercard_mode(MAPPED_SDRAM, true, true);
+      popup.msg = msgs[ingame_menu_lang][IMENU_WSTAF_OK];
     }
+    return;
+  }
+  // A load (or undoing one). The game as it is goes to the undo copy first.
+  set_supercard_mode(MAPPED_SDRAM, true, false);
+  if (op == SS_OP_UNDO)
+    ok = load_mem_snapshot(get_memslot_addr(SS_UNDO_SLOT));
+  else {
+    if (num_mem_savestates > SS_UNDO_SLOT) {
+      take_mem_snapshot(get_memslot_addr(SS_UNDO_SLOT));
+      ss_undo = true;
+    }
+    if (!sl)
+      ok = load_mem_snapshot(get_memslot_addr(0));
+    else {
+      set_supercard_mode(MAPPED_SDRAM, true, true);
+      char fn[256];
+      FIL fd;
+      ss_path(fn, sl, ss_ver[sl]);
+      ok = FR_OK == f_open(&fd, fn, FA_READ);
+      if (ok) {
+        ok = readfd_mem_snapshot(&fd);
+        f_close(&fd);
+      }
+    }
+  }
+  set_supercard_mode(MAPPED_SDRAM, true, true);
+  popup.msg = msgs[ingame_menu_lang][!ok ? IMENU_PLD_ERR : op == SS_OP_UNDO ? IMENU_SS_UNDONE : IMENU_QLD_OK];
+}
+
+// A: save (a second A to overwrite), load, delete (a second A), undo the last load
+bool state_save() {
+  if (ss_info[ss_slot][0] >= 2 && ss_arm != 1)
+    ss_arm = 1;
+  else {
+    ss_arm = 0;
+    ss_busy = SS_OP_SAVE;
   }
   return false;
 }
 
 bool state_load() {
-  if (makepers >= 0) {
-    state_slot = makepers;     // Switch back to the original slot.
-    makepers = -1;
-  } else {
-    if (state_slot >= 0 && memslot_valid[state_slot]) {
-      set_supercard_mode(MAPPED_SDRAM, true, false);
-      bool success = load_mem_snapshot(get_memslot_addr(state_slot));
-      popup.msg = msgs[ingame_menu_lang][success ? IMENU_QLD_OK : IMENU_QLD_ERR];
-    }
-    else if (state_slot < 0 && diskslot_valid[-state_slot - 1]) {
-      FIL fd;
-      char fn[256];
-      npf_snprintf(fn, sizeof(fn), "%s.%d.state", savestate_pattern, -state_slot);
-      if (FR_OK == f_open(&fd, fn, FA_READ)) {
-        bool success = readfd_mem_snapshot(&fd);
-        popup.msg = msgs[ingame_menu_lang][success ? IMENU_QLD_OK : IMENU_PLD_ERR];
-      }
-      else
-        popup.msg = msgs[ingame_menu_lang][IMENU_WSTAR_ERR];
-    }
-  }
+  if (ss_saved(ss_slot))
+    ss_busy = SS_OP_LOAD;
   return false;
 }
 
-void del_diskstate() {
-  set_supercard_mode(MAPPED_SDRAM, true, true);
-  char tmp[256];
-  npf_snprintf(tmp, sizeof(tmp), "%s.%d.state", savestate_pattern, -state_slot);
-  f_unlink(tmp);
-  diskslot_valid[-state_slot - 1] = 0;
-}
-
-// Deletes persistent slots or converts a slot into persistent.
-bool state_special() {
-  if (makepers < 0) {
-    if (state_slot >= 0) {
-      if (memslot_valid[state_slot])
-        makepers = state_slot;
-    } else {
-      if (diskslot_valid[-state_slot - 1]) {
-        popup.msg = msgs[ingame_menu_lang][IMENU_ST_DEL];
-        popup.callback = del_diskstate;
-      }
-    }
+bool state_delete() {
+  const unsigned sl = ss_slot;
+  if (!ss_saved(sl))
+    return false;
+  if (ss_arm != 2) {
+    ss_arm = 2;
+    return false;
   }
+  ss_arm = 0;
+  if (sl) {
+    char fn[256];
+    ss_path(fn, sl, ss_ver[sl]);
+    f_unlink(fn);
+  }
+  ss_info[sl][sl ? ss_ver[sl] : 0] = 1;
   return false;
 }
 
+bool state_undo() {
+  if (ss_undo)
+    ss_busy = SS_OP_UNDO;
+  return false;
+}
+
+// Left/Right: another slot. R/L: an older/newer copy of the SD slot. Any other key forgets a
+// first A.
 void sstkey(uint16_t keyp) {
-  if (keyp & KEY_BUTTLEFT)
-    state_slot--;
-  if (keyp & KEY_BUTTRIGHT)
-    state_slot++;
-  if (keyp & KEY_BUTTL)
-    state_slot -= 5;
-  if (keyp & KEY_BUTTR)
-    state_slot += 5;
-
-  int max_state = (makepers >= 0) ? 0 : num_mem_savestates;
-
-  if (state_slot >= max_state)
-    state_slot = max_state - 1;
-  else if (state_slot < -num_dsk_savestates)
-    state_slot = -num_dsk_savestates;
+  if (keyp & ~KEY_BUTTA)
+    ss_arm = 0;
+  int sl = ss_slot;
+  if (keyp & (KEY_BUTTLEFT | KEY_BUTTRIGHT)) {
+    do
+      sl = (sl + ((keyp & KEY_BUTTLEFT) ? SS_SLOTS - 1 : 1)) % SS_SLOTS;
+    while (!ss_has(sl));
+    ss_slot = sl;
+  }
+  if (sl && (keyp & (KEY_BUTTL | KEY_BUTTR)))
+    ss_ver[sl] = (ss_ver[sl] + ((keyp & KEY_BUTTR) ? 1 : SS_VERS - 1)) % SS_VERS;
+  if (!ss_info[sl][ss_ver[sl]] && sl) {
+    set_supercard_mode(MAPPED_SDRAM, true, true);
+    ss_read(sl, ss_ver[sl]);
+    set_supercard_mode(MAPPED_SDRAM, true, false);
+  }
 }
 
 void rtckey(uint16_t keyp) {
@@ -1262,7 +1329,14 @@ _Static_assert(sizeof(img_strip) >= GUIDE_WIN, "The guide window does not fit");
 static unsigned guide_woff, guide_wlen;
 static unsigned guide_start, guide_top, guide_next;
 static unsigned guide_lstart[GUIDE_ROWS] EWRAM_BUF;          // Start of each line on screen
-static char guide_lines[GUIDE_ROWS][TXT_LINE_MAX] EWRAM_BUF;
+// (the lines live in the name list of the image guide: the two are never open at once, and both
+// are filled again when opened)
+#define IMG_MAXN     64
+#define IMG_NAMELEN  32
+static char img_names[IMG_MAXN][IMG_NAMELEN] EWRAM_BUF;
+#define guide_lines  ((char (*)[TXT_LINE_MAX])img_names)
+#define GUIDE_LSIZE  (GUIDE_ROWS * TXT_LINE_MAX)
+_Static_assert(GUIDE_LSIZE <= sizeof(img_names), "The guide lines do not fit");
 // Moves glide: the lines on screen before the last move are kept, the new ones are drawn guide_off
 // pixels below their place (above if negative) and the offset goes to 0. The old lines are drawn
 // guide_oldk rows above the new ones (below if negative), only where no new line is.
@@ -1270,7 +1344,7 @@ static char guide_lines[GUIDE_ROWS][TXT_LINE_MAX] EWRAM_BUF;
 #define IMG_ROW_MAX  2048
 static uint8_t img_row[IMG_ROW_MAX] EWRAM_BUF __attribute__((aligned(4)));
 #define guide_old ((char (*)[TXT_LINE_MAX])img_row)
-_Static_assert(sizeof(guide_lines) <= IMG_ROW_MAX, "The old guide lines do not fit");
+_Static_assert(GUIDE_LSIZE <= IMG_ROW_MAX, "The old guide lines do not fit");
 static int guide_off, guide_oldk;
 // The frame buffers keep the guide between frames: each one has the text at some offset (it is
 // moved to the new one by copying the other buffer, only the rows coming into view are drawn),
@@ -1420,7 +1494,7 @@ void guidekey(uint16_t keyp) {
   if (guide_top != old) {
     // (the offsets are counted from the new lines: what is on screen stays where it is, and a
     // move while the previous one glides goes on from there)
-    memcpy(guide_old, guide_lines, sizeof(guide_lines));
+    memcpy(guide_old, guide_lines, GUIDE_LSIZE);
     guide_layout();
     guide_oldk = k;
     const int d = k * (int)row_h;
@@ -1545,10 +1619,7 @@ const menu_action_fn guideacts[] = {
 // them with tools/guides/img2bmp.py); 24 bit ones go through a 6x6x6 color cube with a dither.
 // Pictures that do not fit the screen are shrunk, small ones are enlarged by a whole factor.
 // Left/right (or L/R) show the previous/next one.
-#define IMG_MAXN     64
-#define IMG_NAMELEN  32
 #define IMG_MAXW     640
-static char img_names[IMG_MAXN][IMG_NAMELEN] EWRAM_BUF;
 static char img_dir[256] EWRAM_BUF;
 static char img_path[256 + IMG_NAMELEN] EWRAM_BUF;
 static DIR img_dd EWRAM_BUF;
@@ -2214,7 +2285,8 @@ const menu_action_fn saveacts[] = {
 const menu_action_fn statesacts[] = {
   state_save,
   state_load,
-  state_special,
+  state_delete,
+  state_undo,
 };
 const menu_action_fn rtcacts[] = {
   NULL,
@@ -2260,7 +2332,7 @@ const t_menu_def menudata [] = {
   { draw_main_menu,   mainacts,   NULL,   MAIN_N, NULL,  true },
   { draw_reset_menu,  resetacts,  NULL,   4, NULL,  true },
   { draw_save_menu,   saveacts,   NULL,   4, NULL,  true },
-  { draw_states_menu, statesacts, sstkey, 3, NULL,  true },
+  { draw_states_menu, statesacts, sstkey, 4, NULL,  true },
   { draw_rtc_menu,    rtcacts,    rtckey, 7, NULL, false },
   { draw_cheats_menu, cheatsacts, cheatkey, 0, cheats_cnt, true },
   { draw_guide_menu,  guideacts,  guidekey, 1, NULL,  true },
@@ -2441,7 +2513,6 @@ void ingame_menu_loop(uint32_t *use_cheats_hook) {
   unsigned lastf = vframes, animf = vframes, lastsub = ~0U;
   copt = 0;
   submenu = 0;
-  state_slot = num_mem_savestates ? 0 : -1;
   memset(&popup, 0, sizeof(popup));
 
   while (1) {
@@ -2591,6 +2662,13 @@ void ingame_menu_loop(uint32_t *use_cheats_hook) {
     // Flip frame
     REG_DISPCNT = (REG_DISPCNT & ~0x10) | 0x1400 | (framen << 4);
     img_regs();
+
+    if (ss_busy && ss_shown) {
+      ss_shown = false;
+      set_supercard_mode(MAPPED_SDRAM, true, true);
+      ss_run();
+      set_supercard_mode(MAPPED_SDRAM, true, false);
+    }
 
     if (pt_pending) {
       pt_pending = false;

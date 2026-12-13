@@ -86,7 +86,7 @@ void setup_video() {
   while(1);    /* Hang in here, not much to do! */ \
 }
 
-void init_sdcard_and_mount() {
+SIZE_OPT void init_sdcard_and_mount() {
   // Init the SD card hardware
   unsigned ret = sdcard_init(&sd_info);
   if (ret)
@@ -242,7 +242,7 @@ static bool anim_wait(unsigned n, bool saver) {
 static unsigned lsnd_len;                 // Samples of the sound playing, 0: none
 static uint16_t lsnd_saved[3];
 
-static void lsnd_start(const char *vf) {
+SIZE_OPT static void lsnd_start(const char *vf) {
   const void *p = get_vfile_ptr(vf);
   const int sz = get_vfile_size(vf);
   if (!p || sz <= LSND_PAD)
@@ -269,7 +269,7 @@ static bool lsnd_playing(void) {
   return lsnd_len && REG_TM1D_W < lsnd_len;
 }
 
-static void lsnd_stop(void) {
+SIZE_OPT static void lsnd_stop(void) {
   if (!lsnd_len)
     return;
   REG_TM0CNT_W = 0;
@@ -281,7 +281,7 @@ static void lsnd_stop(void) {
   lsnd_len = 0;
 }
 
-static bool boot_logo_run(bool saver) {
+SIZE_OPT static bool boot_logo_run(bool saver) {
   char ver[48];
   npf_snprintf(ver, sizeof(ver), FW_VERSION_FMT, FW_VERSION_ARGS);
   const unsigned vw = font_width(ver);
@@ -390,7 +390,7 @@ static void screen_sleep(void) {
   REG_IME = ime;
 }
 
-void auto_sleep_run(void) {
+SIZE_OPT void auto_sleep_run(void) {
   uint16_t pal[8];
   for (unsigned i = 0; i < 8; i++)
     pal[i] = MEM_PALETTE[i];
