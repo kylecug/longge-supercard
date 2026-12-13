@@ -101,7 +101,11 @@ static void read_lines(const char *fn, void (*cb)(const char *line, void *arg), 
 // ---- Favorites -------------------------------------------------------------------------------
 static void fav_push(const char *p, void *arg) {
   (void)arg;
-  if (fav_cnt < FAV_MAX)
+  if (fav_cnt >= FAV_MAX)
+    return;
+  if (!strncmp(p, FAV_NOR, FAV_NOR_LEN))    // (a game in the NOR flash)
+    xe_put(&XA->favs[fav_cnt++], ICON_GBACART, p, FAV_NOR_LEN, NULL, 0);
+  else
     xe_put(&XA->favs[fav_cnt++], guessicon(p), p, -1, NULL, 0);
 }
 
@@ -190,7 +194,9 @@ void render_favs(volatile uint8_t *frame) {
   else {
     render_list(frame, MENUTAB_FAVS, favm.selector, favm.seloff, total, fav_row);
     const char *p = fav_sel_path();
-    if (p) {
+    if (p && !strncmp(p, FAV_NOR, FAV_NOR_LEN))
+      where = "NOR";
+    else if (p) {
       unsigned n = MIN((unsigned)(file_basename(p) - p), (unsigned)sizeof(dir) - 1);
       memcpy(dir, p, n);
       dir[n] = 0;
@@ -202,6 +208,19 @@ void render_favs(volatile uint8_t *frame) {
 }
 
 static void open_path(const char *p) {
+  #ifdef SUPPORT_NORGAMES
+  if (!strncmp(p, FAV_NOR, FAV_NOR_LEN)) {   // A game of the NOR flash (if it is still there)
+    for (unsigned i = 0; i < sdr_state->nordata.gamecnt; i++) {
+      const t_flash_game_entry *fe = &sdr_state->nordata.games[i];
+      if (!strcmp(p + FAV_NOR_LEN, fe->game_name)) {
+        browser_open_nor(fe);
+        return;
+      }
+    }
+    spop.alert_msg = msgs[lang_id][MSG_ERR_GENERIC];
+    return;
+  }
+  #endif
   FILINFO info;
   if (FR_OK == f_stat(p, &info))
     browser_open(p, info.fsize);

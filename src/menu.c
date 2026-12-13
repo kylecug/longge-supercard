@@ -444,6 +444,7 @@ enum {
 #ifdef SUPPORT_NORGAMES
   FiMgrWriteNOR,
 #endif
+  FiMgrDelRecent,   // Remove from the Recent list (the window opened from the Recent tab)
   FiMgrToUTF8,      // (only shown for .txt files, it must be the last one)
   FiMgrCNT
 };
@@ -2999,6 +3000,14 @@ SIZE_OPT void render_gba_load_popup(volatile uint8_t *frame) {
 #define FM_B(n)     (FM_T + 26 + (n) * CW_ROWH)
 static unsigned filemgr_rows(void);
 static int fav_find(const char *p);
+
+// Favorites can hold games of the NOR flash too: their line is this prefix and the game name.
+#define FAV_NOR      "NOR:"
+#define FAV_NOR_LEN  4
+
+// The window opened with SELECT on the Recent tab (star it, or remove it from the list) instead of
+// on the file browser.
+static bool fm_recent;
 static unsigned fm_top(void) {
   return MIN(44, (SCREEN_HEIGHT - 26 - (int)filemgr_rows() * CW_ROWH) / 2);
 }
@@ -3006,6 +3015,11 @@ static unsigned fm_top(void) {
 // Options of the window: "write to NOR" is only for GBA ROMs (the other systems run through emulators
 // loaded from the SD card), "convert to UTF-8" only for .txt files (read from the SD card too).
 static unsigned filemgr_list(uint8_t *o) {
+  if (fm_recent) {
+    o[0] = FiMgrFav;
+    o[1] = FiMgrDelRecent;
+    return 2;
+  }
   const t_centry *e = sdr_state->filefilter[smenu.browser.selector];
   const char *ext = find_extension(e->fname);
   const bool file = !(e->attr & AM_DIR) && ext;
@@ -3038,9 +3052,27 @@ static unsigned filemgr_opt(unsigned row) {
   return o[row];
 }
 
+// Path of the entry the window is for (what the favorites list keeps) and the name it shows.
+static const char *filemgr_path(char *path) {
+  if (fm_recent) {
+    const t_rentry *r = &sdr_state->rentries[smenu.recent.selector];
+    #ifdef SUPPORT_NORGAMES
+    if (r->flags & FLAG_RECENT_NOR) {
+      npf_snprintf(path, MAX_FN_LEN, FAV_NOR "%s", r->fpath);
+      return path + FAV_NOR_LEN;
+    }
+    #endif
+    strcpy(path, r->fpath);
+    return file_basename(path);
+  }
+  const t_centry *e = sdr_state->filefilter[smenu.browser.selector];
+  npf_snprintf(path, MAX_FN_LEN, "%s%s", smenu.browser.cpath, e->fname);
+  return file_basename(path);
+}
+
 SIZE_OPT void render_filemgr(volatile uint8_t *frame) {
-  t_centry *e = sdr_state->filefilter[smenu.browser.selector];
-  const char *bn = file_basename(e->fname);
+  char path[MAX_FN_LEN];
+  const char *bn = filemgr_path(path);
   const unsigned rows = filemgr_rows();
 
   box_clipped(frame, FM_L, FM_L + FM_W, FM_T, FM_B(rows), FG_COLOR, BG_COLOR);
@@ -3051,13 +3083,13 @@ SIZE_OPT void render_filemgr(volatile uint8_t *frame) {
     draw_central_text(bn, frame, SCREEN_WIDTH / 2, FM_T + 3);
   fill_rect(frame, FM_L + 6, FM_T + 19, FM_W - 12, 2, FG_COLOR);
 
-  char path[MAX_FN_LEN];
-  npf_snprintf(path, sizeof(path), "%s%s", smenu.browser.cpath, e->fname);
+  const bool hidden = !fm_recent && (sdr_state->filefilter[smenu.browser.selector]->attr & AM_HID);
   const uint16_t opts[FiMgrCNT] = {
     [FiMgrFav] = fav_find(path) >= 0 ? MSG_FAV_DEL : MSG_FAV_ADD,
     [FiMgrBackups] = MSG_FMGR_BACKUPS,
     [FiMgrDelete] = MSG_FMGR_DEL,
-    [FiMgrHide] = (e->attr & AM_HID) ? MSG_FMGR_UNHIDE : MSG_FMGR_HIDE,
+    [FiMgrHide] = hidden ? MSG_FMGR_UNHIDE : MSG_FMGR_HIDE,
+    [FiMgrDelRecent] = MSG_FMGR_DELREC,
     #ifdef SUPPORT_NORGAMES
     [FiMgrWriteNOR] = MSG_NOR_WRITE,
     #endif
@@ -4101,6 +4133,10 @@ static void art_lookup(void) {
     if (!p)
       return;
     art.isfile = true;
+    if (!strncmp(p, FAV_NOR, FAV_NOR_LEN)) {   // (a game in the NOR flash, no file to read)
+      art_load_fallback("x.gba", false);
+      return;
+    }
     art.play = playtime_get(playtime_key(p));
     uint8_t ver;
     if (art_read_header(p, art.code, &ver, &art.size)) {
@@ -5050,7 +5086,9 @@ static void render_txt_menu(volatile uint8_t *frame) {
 #define IMG_PAL0      20
 #define IMG_NPAL      219
 #define IMG_BORDER    239
-#define IMG_PAN       32                                             // Pixels per press when panning
+#define IMG_PAN1      4                                              // Panning: pixels per frame while a direction is held,
+#define IMG_PAN2      8                                              //  faster after IMG_PANT frames
+#define IMG_PANT      30
 #define IMG_OVL       150                                            // Frames the info bar stays
 #define IMG_SL_OUT    8                                              // Frames: the picture slides out
 #define IMG_SL_IN     14                                             // Frames: the next one slides in
@@ -5525,6 +5563,27 @@ static bool img_background(void) {
   return true;
 }
 
+// Original size: a held direction moves the view from the first frame on, steadily (not like the
+// lists, that step once and wait before repeating), and faster after a moment.
+static unsigned img_held;        // Frames a direction has been held
+static void img_pan_held(void) {
+  const unsigned k = curr_pressed_keys() & (KEY_BUTTUP | KEY_BUTTDOWN | KEY_BUTTLEFT | KEY_BUTTRIGHT);
+  if (!k || img.sph || spop.qpop.message || spop.alert_msg) {
+    img_held = 0;
+    return;
+  }
+  img_held += anim_frames;
+  const int d = (img_held > IMG_PANT ? IMG_PAN2 : IMG_PAN1) * (int)anim_frames;
+  int x = (img.ax.cur + 8) >> 4, y = (img.ay.cur + 8) >> 4;
+  if (k & (KEY_BUTTLEFT | KEY_BUTTRIGHT))      // (even positions: the copies stay fast)
+    x = (x + ((k & KEY_BUTTLEFT) ? -d : d)) & ~1;
+  if (k & (KEY_BUTTUP | KEY_BUTTDOWN))
+    y = y + ((k & KEY_BUTTUP) ? -d : d);
+  anim_snap(&img.ax, MAX(0, MIN(x, (int)img_maxvx())) * 16);
+  anim_snap(&img.ay, MAX(0, MIN(y, (int)img_maxvy())) * 16);
+  render_busy = true;
+}
+
 static void render_image_popup(volatile uint8_t *frame) {
   img_slide_step();
   if (img.sph == 2) {
@@ -5535,6 +5594,7 @@ static void render_image_popup(volatile uint8_t *frame) {
   txt_mem(true);
   if (img.p8) {
     // Original size: the view glides (even positions while it moves: the copies stay fast)
+    img_pan_held();
     anim_step(&img.ax);
     anim_step(&img.ay);
     int vx = (img.ax.cur + 8) >> 4, vy = (img.ay.cur + 8) >> 4;
@@ -5605,21 +5665,7 @@ static void keypress_popup_image(unsigned newkeys) {
     else if (newkeys & (KEY_BUTTRIGHT | KEY_BUTTR))
       img_slide(1);
   }
-  else if (img.orig && (newkeys & dirs)) {
-    // (it glides there, a held key keeps it going)
-    const int s = IMG_PAN * 16;
-    int x = img.ax.tgt, y = img.ay.tgt;
-    if (newkeys & KEY_BUTTLEFT)
-      x -= s;
-    else if (newkeys & KEY_BUTTRIGHT)
-      x += s;
-    if (newkeys & KEY_BUTTUP)
-      y -= s;
-    else if (newkeys & KEY_BUTTDOWN)
-      y += s;
-    anim_to(&img.ax, MAX(0, MIN(x, (int)img_maxvx() * 16)));
-    anim_to(&img.ay, MAX(0, MIN(y, (int)img_maxvy() * 16)));
-  }
+  // (original size: the D-pad pans while it is held, see img_pan_held)
 }
 
 static void render_text_popup(volatile uint8_t *frame) {
@@ -6964,11 +7010,25 @@ SIZE_OPT static void keypress_popup_filemgr(unsigned newkeys) {
   if (newkeys & KEY_BUTTA) {
     t_centry *e = sdr_state->filefilter[smenu.browser.selector];
     char fpath[MAX_FN_LEN];
-    npf_snprintf(fpath, sizeof(fpath), "%s%s", smenu.browser.cpath, e->fname);
+    filemgr_path(fpath);
     switch (filemgr_opt(spop.selector)) {
     case FiMgrFav:
       spop.pop_num = POPUP_NONE;
       fav_toggle(fpath);
+      break;
+    case FiMgrDelRecent:
+      {
+        void recent_del_cb(bool confirm) {
+          if (confirm)
+            delete_recent_flush(smenu.recent.selector);
+        }
+        spop.qpop.message = msgs[lang_id][MSG_Q4_DELREC];
+        spop.qpop.default_button = msgs[lang_id][MSG_Q_NO];
+        spop.qpop.confirm_button = msgs[lang_id][MSG_Q_YES];
+        spop.qpop.option = 0;
+        spop.qpop.callback = recent_del_cb;
+        spop.qpop.clear_popup_ok = true;
+      }
       break;
     case FiMgrBackups: {
       char templ[MAX_FN_LEN];
@@ -7098,26 +7158,11 @@ static void keypress_menu_recent(unsigned newkeys) {
       }
     }
     else if (newkeys & KEY_BUTTSEL) {
-      // Stars or un-stars the game (a NOR game has no file to star)
-      const t_rentry *e = &sdr_state->rentries[smenu.recent.selector];
-      #ifdef SUPPORT_NORGAMES
-      if (e->flags & FLAG_RECENT_NOR)
-        spop.alert_msg = msgs[lang_id][MSG_ERR_GENERIC];
-      else
-      #endif
-        fav_toggle(e->fpath);
-    }
-    else if (newkeys & KEY_BUTTB) {
-      void recent_del_cb(bool confirm) {
-        if (confirm)
-          delete_recent_flush(smenu.recent.selector);
-      }
-      spop.qpop.message = msgs[lang_id][MSG_Q4_DELREC];
-      spop.qpop.default_button = msgs[lang_id][MSG_Q_NO];
-      spop.qpop.confirm_button = msgs[lang_id][MSG_Q_YES];
-      spop.qpop.option = 0;
-      spop.qpop.callback = recent_del_cb;
-      spop.qpop.clear_popup_ok = false;
+      // A small menu: star / un-star the game (NOR games too), or remove it from the list
+      fm_recent = true;
+      spop.pop_num = POPUP_FILE_MGR;
+      spop.anim = 0;
+      spop.selector = 0;
     }
   }
 
@@ -7163,6 +7208,7 @@ static void keypress_menu_browse(unsigned newkeys) {
     }
     else if (newkeys & KEY_BUTTSEL) {
       // Shows a file management menu.
+      fm_recent = false;
       spop.pop_num = POPUP_FILE_MGR;
       spop.anim = 0;
       spop.selector = 0;

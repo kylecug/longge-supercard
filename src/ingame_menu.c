@@ -2478,7 +2478,8 @@ void ingame_menu_loop(uint32_t *use_cheats_hook) {
       }
     } else {
       hold = 0;
-      next_rep = REPEAT_DELAY;
+      // (a picture at original size keeps moving while the key is held, with no first wait)
+      next_rep = (submenu == MenuImage && img_zoom) ? REPEAT_RATE : REPEAT_DELAY;
     }
     pk = k;
     if (popup.msg) {
