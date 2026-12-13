@@ -654,12 +654,13 @@ t_sdram_state *sdr_state = (t_sdram_state*)0x08000000;
 #define XAREA_SIZE  (512*1024)
 #define CV_SLOTS    32              // Cover grid: thumbnails kept (four pages)
 #define CV_TW       48              // Thumbnail size (square, the cover fits inside)
-#define LIB_MAX     128             // XMB: folders of the library
-#define XMB_MAX     384             // XMB: files of a list
+#define XDIR_MAX    256             // XMB: folders the scan visits
+#define XVIEW_MAX   4096            // XMB: rows of a list
+#define XPOOL_SIZE  (112 * 1024)    // XMB: the files found (names)
 #define XMB_ICONS   9
 typedef struct {
   uint32_t mask;                    // Kinds of files the folder holds (bits)
-  uint16_t ngba, pad;               // GBA games in it
+  uint16_t ngba, depth;             // GBA games in it, folder depth
   char path[248];                   // Ends with a slash
 } t_libdir;
 typedef struct {
@@ -667,9 +668,9 @@ typedef struct {
   t_xentry xl[XLIST_MAX];                              // Rows of the full page list
   uint32_t xwork[8 * 1024];                            // Work area of the extra lists
   uint8_t cthumb[CV_SLOTS][CV_TW * CV_TW];             // Cover grid: the thumbnails (a ring cache)
-  t_libdir lib[LIB_MAX];                               // XMB: the folders of the library
-  t_xentry xmb[XMB_MAX];                               // XMB: the files of the list shown
-  uint32_t xmbord[XMB_MAX];                            // XMB: those files in order (pointers)
+  t_libdir dirs[XDIR_MAX];                             // XMB: the folders of the scan
+  uint16_t pool[XPOOL_SIZE / 2];                       // XMB: the files found
+  uint32_t view[XVIEW_MAX];                            // XMB: rows of the list shown
   uint8_t xicons[XMB_ICONS * 32 * 32];                 // XMB: category icons (unpacked asset)
   uint8_t pyin[0x9FFF - 0x4E00 + 1];                   // First pinyin letter of the CJK characters
 } t_xarea;
@@ -3558,47 +3559,53 @@ static void render_sys_settings(volatile uint8_t *frame, unsigned grp) {
 
 // Info tab: a few lines about the firmware/flash/patch database/SD card (left/right switch them)
 // and, below them, the firmware flashing unlock button with the risks.
-SIZE_OPT static void render_sys_info(volatile uint8_t *frame) {
+// The 3 lines of a page of the Info tab (buffers of 64 bytes)
+SIZE_OPT static void info_lines(unsigned page, char *l0, char *l1, char *l2) {
   uint32_t vmaj = VERSION_WORD >> 16;
   uint32_t vmin = VERSION_WORD & 0xFFFF;
   uint32_t gitver = VERSION_SLUG_WORD;
-  char l0[64], l1[64], l2[64], tmp2[32];
-  const unsigned x = SYS_LEFT + 8;
-  const unsigned maxw = CW_RIGHT - SYS_LEFT - 16;
-
-  switch (smenu.info.selector) {
+  char tmp2[32];
+  switch (page) {
   case 0:
-    npf_snprintf(l0, sizeof(l0), "SuperFW by davidgf");
-    npf_snprintf(l1, sizeof(l1), "Version %lu.%lu " CUSTOM_NAME " v%u", vmaj, vmin, (unsigned)CUSTOM_VERSION);
-    npf_snprintf(l2, sizeof(l2), FW_FLAVOUR " variant (%08lx)", gitver);
+    npf_snprintf(l0, 64, "SuperFW by davidgf");
+    npf_snprintf(l1, 64, "Version %lu.%lu " CUSTOM_NAME " v%u", vmaj, vmin, (unsigned)CUSTOM_VERSION);
+    npf_snprintf(l2, 64, FW_FLAVOUR " variant (%08lx)", gitver);
     break;
   case 1:
-    npf_snprintf(l0, sizeof(l0), "Flash info");
-    npf_snprintf(l1, sizeof(l1), "Dev ID: %08lx", flashinfo.deviceid);
+    npf_snprintf(l0, 64, "Flash info");
+    npf_snprintf(l1, 64, "Dev ID: %08lx", flashinfo.deviceid);
     if (flashinfo.size && flashinfo.blksize && flashinfo.blkcount) {
       human_size_kb(tmp2, sizeof(tmp2), flashinfo.size >> 10);
-      npf_snprintf(l2, sizeof(l2), "%s [%lu * %lu]", tmp2, flashinfo.blksize, flashinfo.blkcount);
+      npf_snprintf(l2, 64, "%s [%lu * %lu]", tmp2, flashinfo.blksize, flashinfo.blkcount);
       if (flashinfo.regioncnt != 1)
         strcat(l2, " !");
     } else {
-      npf_snprintf(l2, sizeof(l2), "No CFI (fixed %dKiB)", FW_MAX_SIZE_KB);
+      npf_snprintf(l2, 64, "No CFI (fixed %dKiB)", FW_MAX_SIZE_KB);
     }
     break;
   case 2:
-    npf_snprintf(l0, sizeof(l0), "%s", msgs[lang_id][MSG_DBPINFO]);
-    npf_snprintf(l1, sizeof(l1), "%s - %s", pdbinfo.version, pdbinfo.date);
-    npf_snprintf(l2, sizeof(l2), "Game count: %lu", pdbinfo.patch_count);
+    npf_snprintf(l0, 64, "%s", msgs[lang_id][MSG_DBPINFO]);
+    npf_snprintf(l1, 64, "%s - %s", pdbinfo.version, pdbinfo.date);
+    npf_snprintf(l2, 64, "Game count: %lu", pdbinfo.patch_count);
     break;
   default:
-    npf_snprintf(l0, sizeof(l0), "SD Card ID: %02x | %04x", sd_info.manufacturer, sd_info.oemid);
+    npf_snprintf(l0, 64, "SD Card ID: %02x | %04x", sd_info.manufacturer, sd_info.oemid);
     human_size_kb(tmp2, sizeof(tmp2), sd_info.block_cnt / 2);
-    npf_snprintf(l1, sizeof(l1), "Type: %s  Size: %s", sd_info.sdhc ? "SDHC" : "SDSC", tmp2);
-    npf_snprintf(l2, sizeof(l2), "Info: %c%c%c%c%c (%d/%d)",
+    npf_snprintf(l1, 64, "Type: %s  Size: %s", sd_info.sdhc ? "SDHC" : "SDSC", tmp2);
+    npf_snprintf(l2, 64, "Info: %c%c%c%c%c (%d/%d)",
       sd_info.prodname[0] ?: '#', sd_info.prodname[1] ?: '#',
       sd_info.prodname[2] ?: '#', sd_info.prodname[3] ?: '#',
       sd_info.prodname[4] ?: '#', 2000 + sd_info.year, sd_info.month);
     break;
   }
+
+}
+
+SIZE_OPT static void render_sys_info(volatile uint8_t *frame) {
+  char l0[64], l1[64], l2[64];
+  const unsigned x = SYS_LEFT + 8;
+  const unsigned maxw = CW_RIGHT - SYS_LEFT - 16;
+  info_lines(smenu.info.selector, l0, l1, l2);
 
   // Page indicator on the first line
   const int ty = SW_ROW0Y - 2 + sys_dy;

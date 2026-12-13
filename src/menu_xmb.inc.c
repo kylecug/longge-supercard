@@ -3,8 +3,9 @@
 // over a background with a wave. L/R jump to the next or previous first letter of the names (the
 // first pinyin letter for Chinese characters). The START window and the pop-ups work as usual.
 //
-// The game categories come from a scan of the SD card (the library): the folders that hold games,
-// books or pictures, kept in /.superfw/library.txt until it is scanned again (GBA list, Tools).
+// The game, book and picture lists come from a scan of the SD card that runs between frames, a few
+// directory entries at a time while the menu is idle: switching categories never waits for the card.
+// The files found go to a pool in the extra area (kept until the area is lost or scanned again).
 
 enum { XC_SET, XC_RECENT, XC_FAVS, XC_GBA, XC_OTHER, XC_FILES, XC_READ, XC_IMG, XC_TOOLS, XC_CNT };
 
@@ -21,7 +22,6 @@ static const char * const xk_names[XK_TXT] = {
   "Supervision", "Neo Geo Pocket", "PC Engine", "WonderSwan",
 };
 
-#define LIB_FILE    SUPERFW_DIR "/library.txt"
 #define XMB_DX      44           // Distance between the category icons
 #define XMB_IX      20           // Selected category icon (left edge)
 #define XMB_IY      18
@@ -30,6 +30,10 @@ static const char * const xk_names[XK_TXT] = {
 #define XMB_TX      62           // List texts
 #define XMB_ART_X   160          // Cover of the selected game
 #define XMB_ART_Y   78
+#define XMB_HELP_Y  144          // Help line of the settings
+#define XMB_SCAN_N  8            // Directory entries read between two frames
+#define XMB_SETINFO (SetGrpCNT)  // Settings: the info row (after the groups)
+#define XMB_INFO_N  12           // Info lines (4 pages of 3), then the flashing button
 
 // Palette entries (the cover uses 96.., the viewers save 20..239 and put them back)
 #define XP_GRAD     160          // 16 background shades, top to bottom
@@ -40,24 +44,37 @@ static const char * const xk_names[XK_TXT] = {
 #define XP_TDIM     187          // Text of the rows that are not selected
 #define XP_HI       188          // Selection
 
+// A file of the pool: kind, first letter, folder, then the name (NUL ended, padded to 2 bytes)
+typedef struct { uint8_t kind, initial; uint16_t dir; char name[]; } t_xfile;
+
 static struct {
   uint8_t cat, level;
-  uint8_t lib_state;               // 0: not read yet, 1: read
-  uint8_t sub;                     // Level 1: folder (GBA) or kind (other games) that is open
+  uint8_t sub;                     // Level 1: folder or kind (other games) or settings group
   int sel0[XC_CNT];                // Selected rows of the categories that keep no list of their own
-  int sel1;                        // Selected row inside a folder / system
-  unsigned built;                  // List that XA->xmb holds (xmb_list_key), 0: none
-  unsigned xcnt;                   // Its rows
-  unsigned lib_cnt;
+  int sel1;                        // Selected row inside a folder / system / settings group
+  // The scan (breadth first, the directories found are visited in order)
+  bool scanned;                    // Started at least once
+  bool walking;
+  bool dir_open;
+  bool pyin_ok;                    // The first letter table is there (Chinese fonts only)
+  unsigned ndirs, nvisit, poolsz;
+  uint32_t mask;                   // Of the directory being read
+  unsigned ngba;
+  DIR dir;
+  // The list shown (view): rows of the pool (or folder numbers), sorted
+  unsigned vkey, vpool, vcnt, vtime;
   unsigned moved;                  // frame_count of the last key
   unsigned jump_t;                 // A letter jump (shown for a while)
   char jump_ch;
-  bool pyin_ok;                    // The first letter table is there (Chinese fonts only)
   char cnt[8];
   t_glide cat_g, row_g;
 } xm __attribute__((section(".ewram")));
 
 static void set_sync_selector();
+static void keypress_menu_settings(unsigned newkeys);
+static void keypress_menu_tools(unsigned newkeys);
+static int settings_row(unsigned idx, const char **label, const char **value, char *vb, unsigned vbsz);
+static void info_lines(unsigned page, char *l0, char *l1, char *l2);
 
 static bool xmb_on(void) {
   return ui_layout && smenu.menu_tab != MENUTAB_XLIST;
@@ -72,132 +89,108 @@ static unsigned xk_kind(const char *fname) {
   return 0;
 }
 
-// ---- Library ------------------------------------------------------------------------------------
-static void lib_add(const char *path, uint32_t mask, unsigned ngba) {
-  if (xm.lib_cnt >= LIB_MAX)
-    return;
+// ---- First letters (L/R jump) ---------------------------------------------------------------
+
+static char xmb_initial(const char *s) {
+  const uint8_t *u = (const uint8_t*)s;
+  if (u[0] < 0x80)
+    return (u[0] >= 'a' && u[0] <= 'z') ? u[0] - 32 : (u[0] >= 'A' && u[0] <= 'Z') ? u[0] : '#';
+  if ((u[0] & 0xF0) == 0xE0 && u[1] && u[2]) {
+    const unsigned cp = (u[0] & 15) << 12 | (u[1] & 63) << 6 | (u[2] & 63);
+    if (xm.pyin_ok && cp >= 0x4E00 && cp <= 0x9FFF) {
+      const char c = XA->pyin[cp - 0x4E00];
+      return c ? c : '#';
+    }
+  }
+  return '#';
+}
+
+// ---- The scan --------------------------------------------------------------------------------
+static void xdir_put(unsigned i, const char *path, unsigned depth) {
   t_libdir d;
   memset(&d, 0, sizeof(d));
-  d.mask = mask;
-  d.ngba = ngba;
-  strncpy(d.path, path, sizeof(d.path) - 1);
-  dma_memcpy16(&XA->lib[xm.lib_cnt++], &d, sizeof(d) / 2);
+  d.depth = depth;
+  strcpy(d.path, path);
+  dma_memcpy16(&XA->dirs[i], &d, sizeof(d) / 2);
 }
 
-SIZE_OPT static void lib_scan_dir(char *path, unsigned depth) {
-  DIR d;
-  FILINFO fi;
-  if (FR_OK != f_opendir(&d, path))
-    return;
-  uint32_t mask = 0;
-  unsigned ngba = 0;
-  while (FR_OK == f_readdir(&d, &fi) && fi.fname[0]) {
-    if ((fi.fattrib & (AM_HID | AM_SYS | AM_DIR)) || fi.fname[0] == '.')
+static void xmb_scan_start(void) {
+  if (xm.dir_open)
+    f_closedir(&xm.dir);
+  xm.dir_open = false;
+  xdir_put(0, "/", 0);
+  xm.ndirs = 1;
+  xm.nvisit = xm.poolsz = 0;
+  xm.walking = xm.scanned = true;
+  xm.vkey = ~0U;
+}
+
+static const t_xfile *xf_at(unsigned off) {
+  return (const t_xfile*)&((const uint8_t*)XA->pool)[off];
+}
+
+// Reads a few entries of the directory being scanned. True if something was found.
+SIZE_OPT static bool xmb_scan_step(void) {
+  if (!xm.dir_open) {
+    if (xm.nvisit >= xm.ndirs) {
+      xm.walking = false;
+      return true;
+    }
+    if (FR_OK != f_opendir(&xm.dir, XA->dirs[xm.nvisit].path)) {
+      xm.nvisit++;
+      return false;
+    }
+    xm.dir_open = true;
+    xm.mask = xm.ngba = 0;
+  }
+  bool found = false;
+  for (unsigned n = 0; n < XMB_SCAN_N; n++) {
+    FILINFO fi;
+    if (FR_OK != f_readdir(&xm.dir, &fi) || !fi.fname[0]) {
+      f_closedir(&xm.dir);
+      xm.dir_open = false;
+      XA->dirs[xm.nvisit].mask = xm.mask;           // (16 and 32 bit writes)
+      XA->dirs[xm.nvisit].ngba = xm.ngba;
+      xm.nvisit++;
+      return found;
+    }
+    if ((fi.fattrib & (AM_HID | AM_SYS)) || fi.fname[0] == '.')
       continue;
+    char tmp[MAX_FN_LEN + 8];
+    strcpy(tmp, XA->dirs[xm.nvisit].path);
+    const unsigned pl = strlen(tmp), nl = strlen(fi.fname);
+    if (fi.fattrib & AM_DIR) {
+      const unsigned depth = XA->dirs[xm.nvisit].depth;
+      if (depth < 4 && xm.ndirs < XDIR_MAX && pl + nl + 2 <= sizeof(((t_libdir*)0)->path)) {
+        strcpy(&tmp[pl], fi.fname);
+        strcat(tmp, "/");
+        xdir_put(xm.ndirs++, tmp, depth + 1);
+      }
+      continue;
+    }
     const unsigned k = xk_kind(fi.fname);
-    if (k) {
-      mask |= 1U << (k - 1);
-      ngba += k - 1 == XK_GBA;
-    }
+    const unsigned sz = (sizeof(t_xfile) + nl + 2) & ~1U;
+    if (!k || xm.poolsz + sz > sizeof(XA->pool))
+      continue;
+    t_xfile *f = (t_xfile*)tmp;
+    f->kind = k - 1;
+    f->initial = xmb_initial(fi.fname);
+    f->dir = xm.nvisit;
+    memcpy(f->name, fi.fname, nl + 1);
+    dma_memcpy16(&((uint8_t*)XA->pool)[xm.poolsz], tmp, sz / 2);
+    xm.poolsz += sz;
+    xm.mask |= 1U << (k - 1);
+    xm.ngba += k - 1 == XK_GBA;
+    found = true;
   }
-  if (mask)
-    lib_add(path, mask, ngba);
-  const unsigned pl = strlen(path);
-  if (depth < 4 && FR_OK == f_readdir(&d, NULL)) {          // (rewinds)
-    while (FR_OK == f_readdir(&d, &fi) && fi.fname[0]) {
-      if (!(fi.fattrib & AM_DIR) || (fi.fattrib & (AM_HID | AM_SYS)) || fi.fname[0] == '.')
-        continue;
-      if (pl + strlen(fi.fname) + 2 >= sizeof(((t_libdir*)0)->path))
-        continue;
-      strcpy(&path[pl], fi.fname);
-      strcat(path, "/");
-      lib_scan_dir(path, depth + 1);
-      path[pl] = 0;
-    }
-  }
-  f_closedir(&d);
+  return found;
 }
 
-SIZE_OPT static void lib_scan(void) {
-  show_loading();
-  char path[MAX_FN_LEN] = "/";
-  xm.lib_cnt = 0;
-  lib_scan_dir(path, 0);
-  // In name order (insertion sort, the entries are moved through the stack)
-  for (unsigned i = 1; i < xm.lib_cnt; i++)
-    for (unsigned j = i; j > 0 && strcasecmp(XA->lib[j - 1].path, XA->lib[j].path) > 0; j--) {
-      t_libdir t;
-      dma_memcpy16(&t, &XA->lib[j], sizeof(t) / 2);
-      dma_memcpy16(&XA->lib[j], &XA->lib[j - 1], sizeof(t) / 2);
-      dma_memcpy16(&XA->lib[j - 1], &t, sizeof(t) / 2);
-    }
-  xm.lib_state = 1;
-  xm.built = 0;
-  xm.level = 0;
-  // Saved as lines: mask (hex), GBA count, path
-  FIL fd;
-  f_mkdir(SUPERFW_DIR);
-  if (FR_OK != f_open(&fd, LIB_FILE, FA_WRITE | FA_CREATE_ALWAYS))
-    return;
-  for (unsigned i = 0; i < xm.lib_cnt; i++) {
-    char tmp[MAX_FN_LEN + 24];
-    const unsigned l = npf_snprintf(tmp, sizeof(tmp), "%lx %u %s\n", (unsigned long)XA->lib[i].mask,
-                                    (unsigned)XA->lib[i].ngba, XA->lib[i].path);
-    UINT wr;
-    if (FR_OK != f_write(&fd, tmp, l, &wr))
-      break;
-  }
-  f_close(&fd);
-}
-
-static void lib_line(const char *l, void *arg) {
-  uint32_t v[2] = { 0, 0 };
-  for (unsigned f = 0; f < 2; f++) {
-    for (; *l && *l != ' '; l++)
-      v[f] = v[f] * (f ? 10 : 16) + (*l <= '9' ? *l - '0' : (*l | 32) - 'a' + 10);
-    if (*l)
-      l++;
-  }
-  if (*l == '/')
-    lib_add(l, v[0], v[1]);
-}
-
-// Reads the library (scans the card the first time).
-SIZE_OPT static void lib_need(void) {
-  if (xm.lib_state)
-    return;
-  FILINFO fi;
-  if (FR_OK != f_stat(LIB_FILE, &fi)) {
-    lib_scan();
-    return;
-  }
-  xm.lib_cnt = 0;
-  read_lines(LIB_FILE, lib_line, NULL);
-  xm.lib_state = 1;
-}
-
-// The n-th library folder with a kind of file (-1 if there are not that many).
-static int lib_nth(unsigned kind, unsigned n) {
-  for (unsigned i = 0; i < xm.lib_cnt; i++)
-    if ((XA->lib[i].mask >> kind) & 1)
-      if (!n--)
-        return i;
-  return -1;
-}
-
-static unsigned lib_count(unsigned kind) {
-  unsigned n = 0;
-  for (unsigned i = 0; i < xm.lib_cnt; i++)
-    n += (XA->lib[i].mask >> kind) & 1;
-  return n;
-}
-
-// Kinds of the other games that the card has (as a mask)
-static uint32_t lib_others(void) {
+static uint32_t lib_kinds(void) {
   uint32_t m = 0;
-  for (unsigned i = 0; i < xm.lib_cnt; i++)
-    m |= XA->lib[i].mask;
-  return m & ((1U << XK_TXT) - 1) & ~1U;
+  for (unsigned i = 0; i < xm.nvisit; i++)
+    m |= XA->dirs[i].mask;
+  return m;
 }
 
 static int bit_nth(uint32_t m, unsigned n) {
@@ -214,66 +207,61 @@ static unsigned bit_count(uint32_t m) {
   return n;
 }
 
-// ---- The file lists (games of a folder or a system, books, pictures) -------------------------------
-// The list a view shows (0: none): kind + 1 and the folder (GBA) or 0xFF (all the folders).
-static unsigned xmb_list_key(void) {
-  if (xm.cat == XC_GBA && xm.level)
-    return (XK_GBA + 1) << 8 | xm.sub;
+// ---- The views ---------------------------------------------------------------------------------
+// The list a view shows from the scan (0: none): 1 the GBA folders, else the kind + 2 and a folder
+// (0xFF: all of them)
+static unsigned xmb_view_key(void) {
+  if (xm.cat == XC_GBA)
+    return xm.level ? (XK_GBA + 2) << 8 | xm.sub : 1;
   if (xm.cat == XC_OTHER && xm.level)
-    return (xm.sub + 1) << 8 | 0xFF;
+    return (xm.sub + 2) << 8 | 0xFF;
   if (xm.cat == XC_READ)
-    return (XK_TXT + 1) << 8 | 0xFF;
+    return (XK_TXT + 2) << 8 | 0xFF;
   if (xm.cat == XC_IMG)
-    return (XK_IMG + 1) << 8 | 0xFF;
+    return (XK_IMG + 2) << 8 | 0xFF;
   return 0;
 }
 
-static char xmb_initial(const char *s);
-// (by first letter, so that the Chinese names are among the Latin ones of the same letter)
-static int xe_cmp(const void *a, const void *b) {
-  const char *x = &(*(t_xentry * const *)a)->path[(*(t_xentry * const *)a)->name_off];
-  const char *y = &(*(t_xentry * const *)b)->path[(*(t_xentry * const *)b)->name_off];
-  const int d = xmb_initial(x) - xmb_initial(y);
-  return d ? d : strcasecmp(x, y);
+static int xf_cmp(const void *a, const void *b) {
+  const t_xfile *x = xf_at(*(const uint32_t*)a), *y = xf_at(*(const uint32_t*)b);
+  const int d = x->initial - y->initial;
+  return d ? d : strcasecmp(x->name, y->name);
 }
 
-SIZE_OPT static void xmb_build(unsigned key) {
-  show_loading();
-  const unsigned kind = (key >> 8) - 1, dir = key & 0xFF;
+static int xd_cmp(const void *a, const void *b) {
+  return strcasecmp(XA->dirs[*(const uint32_t*)a].path, XA->dirs[*(const uint32_t*)b].path);
+}
+
+// (only memory: the scan read the card already)
+SIZE_OPT static void xmb_view_build(unsigned key) {
   unsigned n = 0;
-  for (unsigned i = 0; i < xm.lib_cnt && n < XMB_MAX; i++) {
-    if (dir != 0xFF ? i != dir : !((XA->lib[i].mask >> kind) & 1))
-      continue;
-    char path[MAX_FN_LEN];
-    strcpy(path, XA->lib[i].path);
-    const unsigned pl = strlen(path);
-    DIR d;
-    FILINFO fi;
-    if (FR_OK != f_opendir(&d, path))
-      continue;
-    while (n < XMB_MAX && FR_OK == f_readdir(&d, &fi) && fi.fname[0]) {
-      if ((fi.fattrib & (AM_DIR | AM_HID | AM_SYS)) || fi.fname[0] == '.' || xk_kind(fi.fname) != kind + 1)
-        continue;
-      if (pl + strlen(fi.fname) >= MAX_FN_LEN)
-        continue;
-      strcpy(&path[pl], fi.fname);
-      xe_put(&XA->xmb[n], guessicon(fi.fname), path, -1, NULL, fi.fsize);
-      XA->xmbord[n] = (uint32_t)&XA->xmb[n];
-      n++;
+  if (key == 1) {
+    for (unsigned i = 0; i < xm.nvisit && n < XVIEW_MAX; i++)
+      if (XA->dirs[i].mask & 1)
+        XA->view[n++] = i;
+    heapsort4(XA->view, n, 1, xd_cmp);
+  } else {
+    const unsigned kind = (key >> 8) - 2, dir = key & 0xFF;
+    for (unsigned off = 0; off < xm.poolsz && n < XVIEW_MAX; ) {
+      const t_xfile *f = xf_at(off);
+      if (f->kind == kind && (dir == 0xFF || f->dir == dir))
+        XA->view[n++] = off;
+      off += (sizeof(t_xfile) + strlen(f->name) + 2) & ~1U;
     }
-    f_closedir(&d);
+    heapsort4(XA->view, n, 1, xf_cmp);
   }
-  heapsort4(XA->xmbord, n, 1, xe_cmp);
-  xm.xcnt = n;
-  xm.built = key;
+  xm.vcnt = n;
+  xm.vkey = key;
+  xm.vpool = xm.poolsz + xm.nvisit;
+  xm.vtime = frame_count;
+  art.key = ~0U;                  // (the rows changed: the cover is looked up again)
+  art.resolved = false;
 }
 
-static const t_xentry *xmb_xe(int i) {
-  return (const t_xentry*)XA->xmbord[i];
+// Tools rows: the tools of the START window but the cover grid (a classic page feature), then scan
+static unsigned xmb_tool(int i) {
+  return i < ToolsCovers ? (unsigned)i : (unsigned)i + 1;
 }
-
-// ---- The views (a category, or a folder / system inside one) ---------------------------------
-static const uint16_t xmb_tools[] = { MSG_TOOLS_STATS, MSG_TOOLS_SAVBAK, MSG_XMB_RESCAN, MSG_XMB_MORE };
 
 static int *xmb_selp(void) {
   switch (xm.cat) {
@@ -284,18 +272,28 @@ static int *xmb_selp(void) {
   return xm.level ? &xm.sel1 : &xm.sel0[xm.cat];
 }
 
-// Rows of the view. -1: it needs the library or its list first (made between frames).
+// Rows of the view.
 static int xmb_count(void) {
-  if (xmb_list_key())
-    return xm.lib_state && xm.built == xmb_list_key() ? (int)xm.xcnt : -1;
+  const unsigned key = xmb_view_key();
+  if (key) {
+    if (!xm.scanned)
+      xmb_scan_start();
+    // (while the scan goes on the list grows: built again now and then)
+    if (key != xm.vkey || (xm.vpool != xm.poolsz + xm.nvisit && frame_count - xm.vtime > 30))
+      xmb_view_build(key);
+    return xm.vcnt + (key == 1);           // (GBA folders: + scan again)
+  }
   switch (xm.cat) {
-  case XC_SET:    return SetGrpCNT + 1;
+  case XC_SET:
+    return xm.level ? (xm.sub == XMB_SETINFO ? XMB_INFO_N + 1 : (int)set_group_len(xm.sub) + 1) : SetGrpCNT + 1;
   case XC_RECENT: return smenu.recent.maxentries;
   case XC_FAVS:   return fav_rows();
   case XC_FILES:  return smenu.browser.dispentries;
-  case XC_TOOLS:  return sizeof(xmb_tools) / sizeof(xmb_tools[0]);
-  case XC_GBA:    return xm.lib_state ? (int)lib_count(XK_GBA) + 1 : -1;    // (+ scan again)
-  case XC_OTHER:  return xm.lib_state ? (int)bit_count(lib_others()) : -1;
+  case XC_TOOLS:  return ToolsMAX;                    // (- cover grid + scan again)
+  case XC_OTHER:
+    if (!xm.scanned)
+      xmb_scan_start();
+    return bit_count(lib_kinds() & ((1U << XK_TXT) - 2));
   }
   return 0;
 }
@@ -303,10 +301,15 @@ static int xmb_count(void) {
 // Path of a row that is a file (false otherwise). *isdir for the folders of the file browser.
 static bool xmb_path(int i, char *out, bool *isdir) {
   *isdir = false;
-  if (xmb_list_key()) {
-    strcpy(out, xmb_xe(i)->path);
+  const unsigned key = xmb_view_key();
+  if (key > 1) {
+    const t_xfile *f = xf_at(XA->view[i]);
+    strcpy(out, XA->dirs[f->dir].path);
+    strcat(out, f->name);
     return true;
   }
+  if (key)
+    return false;
   switch (xm.cat) {
   case XC_RECENT: {
     const t_rentry *e = &sdr_state->rentries[i];
@@ -332,21 +335,73 @@ static bool xmb_path(int i, char *out, bool *isdir) {
   return false;
 }
 
-// Text and icon of a row.
-static const char *xmb_row(int i, char *buf, unsigned *icon, const char **right) {
+// Text, icon and right column of a row (buf: MAX_FN_LEN bytes at least).
+// The name of a scanned folder (its path minus the last slash)
+static const char *xdir_name(const t_libdir *d, char *buf) {
+  const char *p = d->path;
+  unsigned l = strlen(p);
+  if (l > 1)
+    l--;
+  unsigned s = l;
+  while (s > 0 && p[s - 1] != '/')
+    s--;
+  memcpy(buf, &p[s], l - s);
+  buf[l - s] = 0;
+  if (!buf[0])
+    strcpy(buf, "/");
+  return buf;
+}
+
+SIZE_OPT static const char *xmb_row(int i, char *buf, unsigned *icon, const char **right) {
   *right = NULL;
   *icon = ICON_BINFILE;
-  if (xmb_list_key()) {
-    const t_xentry *e = xmb_xe(i);
-    *icon = e->icon;
-    strcpy(buf, &e->path[e->name_off]);
+  const unsigned key = xmb_view_key();
+  if (key == 1) {
+    if (i >= (int)xm.vcnt) {
+      *icon = ICON_FOLDER;
+      return msgs[lang_id][xm.walking ? MSG_XMB_SCANNING : MSG_XMB_RESCAN];
+    }
+    const t_libdir *d = &XA->dirs[XA->view[i]];
+    *icon = ICON_FOLDER;
+    xdir_name(d, buf);
+    npf_snprintf(xm.cnt, sizeof(xm.cnt), "%u", (unsigned)d->ngba);
+    *right = xm.cnt;
+    return buf;
+  }
+  if (key) {
+    const t_xfile *f = xf_at(XA->view[i]);
+    strcpy(buf, f->name);
+    *icon = guessicon(buf);
   } else switch (xm.cat) {
   case XC_SET:
-    *icon = i == SetGrpCNT ? ICON_INFO : i ? ICON_SETTINGS : ICON_UILANG_SETTINGS;
-    return msgs[lang_id][i < SetGrpCNT ? set_group_msgs[i] : sys_tab_msgs[SysTabInfo]];
-  case XC_TOOLS:
-    *icon = i == 2 ? ICON_FOLDER : ICON_TOOLS;
-    return msgs[lang_id][xmb_tools[i]];
+    if (!xm.level) {
+      *icon = i == XMB_SETINFO ? ICON_INFO : i ? ICON_SETTINGS : ICON_UILANG_SETTINGS;
+      return msgs[lang_id][i < SetGrpCNT ? set_group_msgs[i] : sys_tab_msgs[SysTabInfo]];
+    }
+    *icon = ICON_SETTINGS;
+    if (xm.sub == XMB_SETINFO) {
+      *icon = ICON_INFO;
+      if (i == XMB_INFO_N)
+        return msgs[lang_id][enable_flashing ? MSG_FLASH_REVOKE : MSG_FLASH_ALLOW];
+      char l[3][64];
+      info_lines(i / 3, l[0], l[1], l[2]);
+      strcpy(buf, l[i % 3]);
+      return buf;
+    } else {
+      const char *label, *value;
+      const unsigned id = set_row_id(xm.sub, i);
+      if (settings_row(id, &label, &value, buf, 64) == 2)
+        *icon = ICON_DISK;
+      if (value == msgs[lang_id][MSG_KNOB_ENABLED] || value == msgs[lang_id][MSG_KNOB_DISABLED])
+        value = msgs[lang_id][value == msgs[lang_id][MSG_KNOB_ENABLED] ? MSG_SW_ON : MSG_SW_OFF];
+      *right = value;
+      return label;
+    }
+  case XC_TOOLS: {
+    const unsigned t = xmb_tool(i);
+    *icon = t == ToolsMAX ? ICON_FOLDER : ICON_TOOLS;
+    return msgs[lang_id][t == ToolsMAX ? (xm.walking ? MSG_XMB_SCANNING : MSG_XMB_RESCAN) : tools_msg(t)];
+  }
   case XC_FAVS:
     if (!i) {
       *icon = ICON_RECENT;
@@ -370,33 +425,10 @@ static const char *xmb_row(int i, char *buf, unsigned *icon, const char **right)
     *icon = e->isdir ? ICON_FOLDER : guessicon(e->fname);
     return e->fname;
   }
-  case XC_GBA: {
-    const int d = lib_nth(XK_GBA, i);
-    if (d < 0) {
-      *icon = ICON_TOOLS;
-      return msgs[lang_id][MSG_XMB_RESCAN];
-    }
-    *icon = ICON_FOLDER;
-    // The folder name (its path minus the last slash)
-    const char *p = XA->lib[d].path;
-    unsigned l = strlen(p);
-    if (l > 1)
-      l--;
-    unsigned s = l;
-    while (s > 0 && p[s - 1] != '/')
-      s--;
-    memcpy(buf, &p[s], l - s);
-    buf[l - s] = 0;
-    if (!buf[0])
-      strcpy(buf, "/");
-    npf_snprintf(xm.cnt, sizeof(xm.cnt), "%u", (unsigned)XA->lib[d].ngba);
-    *right = xm.cnt;
-    return buf;
-  }
   case XC_OTHER: {
     static const uint8_t kicons[XK_TXT] = { ICON_GBACART, ICON_GBCART, ICON_GBCCART, ICON_NESCART, ICON_SMSCART,
       ICON_GGCART, ICON_SGCART, ICON_SVCART, ICON_NGPCART, ICON_PCECART, ICON_SVCART };
-    const int k = bit_nth(lib_others(), i);
+    const int k = bit_nth(lib_kinds() & ((1U << XK_TXT) - 2), i);
     *icon = kicons[k];
     return xk_names[k];
   }
@@ -408,23 +440,9 @@ static const char *xmb_row(int i, char *buf, unsigned *icon, const char **right)
   return buf;
 }
 
-// ---- First letters (L/R jump) ---------------------------------------------------------------
-
-static char xmb_initial(const char *s) {
-  const uint8_t *u = (const uint8_t*)s;
-  if (u[0] < 0x80)
-    return (u[0] >= 'a' && u[0] <= 'z') ? u[0] - 32 : (u[0] >= 'A' && u[0] <= 'Z') ? u[0] : '#';
-  if ((u[0] & 0xF0) == 0xE0 && u[1] && u[2]) {
-    const unsigned cp = (u[0] & 15) << 12 | (u[1] & 63) << 6 | (u[2] & 63);
-    if (xm.pyin_ok && cp >= 0x4E00 && cp <= 0x9FFF) {
-      const char c = XA->pyin[cp - 0x4E00];
-      return c ? c : '#';
-    }
-  }
-  return '#';
-}
-
 static char xmb_row_initial(int i) {
+  if (xmb_view_key() > 1)
+    return xf_at(XA->view[i])->initial;
   char buf[MAX_FN_LEN];
   unsigned icon;
   const char *right;
@@ -514,10 +532,22 @@ static unsigned xmb_art_key(void) {
   return art_make_key(15, (xm.cat << 12) | (xm.level << 11) | (*xmb_selp() & 0x7FF));
 }
 
+// Only GBA games have covers (the other files are not looked up at all)
 static bool xmb_sel_path(char *path) {
   const int n = xmb_count(), s = *xmb_selp();
   bool isdir;
-  return s >= 0 && s < n && xmb_path(s, path, &isdir) && !isdir;
+  return s >= 0 && s < n && xmb_path(s, path, &isdir) && !isdir && xk_kind(path) == XK_GBA + 1;
+}
+
+static bool xmb_setl1(void) {
+  return xm.cat == XC_SET && xm.level && xm.sub < SetGrpCNT;
+}
+
+// The settings window code works on the group and row it has selected
+static void xmb_set_sync(void) {
+  smenu.set.group = xm.sub;
+  smenu.set.idx[xm.sub] = xm.sel1;
+  set_sync_selector();
 }
 
 SIZE_OPT static void render_xmb(volatile uint8_t *frame) {
@@ -533,40 +563,52 @@ SIZE_OPT static void render_xmb(volatile uint8_t *frame) {
 
   char title[MAX_FN_LEN + 32];
   strcpy(title, msgs[lang_id][MSG_XMB_C0 + xm.cat]);
-  if (xm.cat == XC_FILES && smenu.browser.cpath[1])
-    strcpy(title, smenu.browser.cpath);
-  else if (xm.level) {
-    unsigned icon;
-    const char *right;
-    char nb[MAX_FN_LEN];
-    const int s = xm.sel0[xm.cat];
-    xm.level = 0;                       // (the row of the folder / system, read at level 0)
-    npf_snprintf(title, sizeof(title), "%s / %s", msgs[lang_id][MSG_XMB_C0 + xm.cat],
-                 xmb_row(s, nb, &icon, &right));
-    xm.level = 1;
-  }
   if (xm.cat == XC_FILES && smenu.browser.cpath[1]) {
     txt_col = XP_TEXT;
-    draw_text_leftovf(title, frame, XMB_IX - 4, XMB_IY + 34, SCREEN_WIDTH - XMB_IX);
+    draw_text_leftovf(smenu.browser.cpath, frame, XMB_IX - 4, XMB_IY + 34, SCREEN_WIDTH - XMB_IX);
     txt_col = FT_COLOR;
-  } else
+  } else {
+    if (xm.level) {
+      unsigned icon;
+      const char *right;
+      char nb[MAX_FN_LEN];
+      // (the row of the system / group, read at level 0; a GBA folder by its index, the view
+      // holds its games now)
+      xm.level = 0;
+      const char *n = xm.cat == XC_GBA ? xdir_name(&XA->dirs[xm.sub], nb) :
+                      xmb_row(xm.sel0[xm.cat], nb, &icon, &right);
+      xm.level = 1;
+      npf_snprintf(title, sizeof(title), "%s / %s", msgs[lang_id][MSG_XMB_C0 + xm.cat], n);
+    }
     xmb_text(title, frame, XMB_IX - 4, XMB_IY + 34, SCREEN_WIDTH - XMB_IX, XP_TEXT);
+  }
 
   // The list
   const int cnt = xmb_count();
   const int sel = *xmb_selp();
   if (cnt <= 0) {
-    xmb_text(msgs[lang_id][cnt < 0 ? MSG_XMB_WAIT : MSG_XMB_EMPTY], frame, XMB_TX, XMB_LY, SCREEN_WIDTH - XMB_TX - 4, XP_TDIM);
+    xmb_text(msgs[lang_id][xm.walking && xmb_view_key() ? MSG_XMB_SCANNING : MSG_XMB_EMPTY], frame,
+             XMB_TX, XMB_LY, SCREEN_WIDTH - XMB_TX - 4, XP_TDIM);
     return;
   }
   char path[MAX_FN_LEN];
   const bool art_on = ui_art && art.loaded && art.resolved && art.key == xmb_art_key() && xmb_sel_path(path);
   const unsigned tw = (art_on ? XMB_ART_X - 6 : SCREEN_WIDTH - 4) - XMB_TX;
+
+  // Settings: the help of the selected row at the bottom
+  char help[128];
+  const char *hl = "";
+  if (xmb_setl1()) {
+    xmb_set_sync();
+    hl = settings_help(help, sizeof(help));
+  }
+  clip_y1 = hl[0] ? XMB_HELP_Y - 2 : SCREEN_HEIGHT;
+
   const int scroll = glide(&xm.row_g, xm.cat << 1 | xm.level, MAX(0, sel - 1) * XMB_RH);
   clip_y0 = XMB_LY - 4;
   for (int i = MAX(0, scroll / XMB_RH - 1); i < cnt; i++) {
     const int y = XMB_LY + i * XMB_RH - scroll;
-    if (y >= SCREEN_HEIGHT)
+    if (y >= clip_y1)
       break;
     if (y + 16 <= clip_y0)
       continue;
@@ -576,17 +618,20 @@ SIZE_OPT static void render_xmb(volatile uint8_t *frame) {
     const char *t = xmb_row(i, buf, &icon, &right);
     if (i == sel)
       round_fill(frame, XMB_TX - 22, y - 1, tw + 24, XMB_RH, XP_HI, false);
-    if (y >= clip_y0 && y + 16 <= SCREEN_HEIGHT)
+    if (y >= clip_y0 && y + 16 <= clip_y1)
       render_icon(XMB_TX - 20, y, icon);
     unsigned rw = 0;
     if (right) {
       rw = font_width(right) + 6;
-      txt_col = XP_TDIM;
+      txt_col = i == sel ? XP_TEXT : XP_TDIM;
       draw_rightj_text(right, frame, XMB_TX + tw - 2, y);
     }
     xmb_text(t, frame, XMB_TX, y, tw - rw, i == sel ? XP_TEXT : XP_TDIM);
   }
   clip_y0 = 0;
+  clip_y1 = SCREEN_HEIGHT;
+  if (hl[0])
+    xmb_text(hl, frame, XMB_IX - 4, XMB_HELP_Y, SCREEN_WIDTH - XMB_IX, XP_TDIM);
 
   // The cover of the selected game
   if (art_on) {
@@ -605,17 +650,6 @@ SIZE_OPT static void render_xmb(volatile uint8_t *frame) {
 }
 
 // ---- Keys -----------------------------------------------------------------------------------
-static void xmb_open_sys(unsigned tab) {
-  smenu.sys_tab = tab;
-  if (tab < SetGrpCNT) {
-    smenu.set.group = tab;
-    set_sync_selector();
-  }
-  spop.pop_num = POPUP_SYSTEM;
-  spop.anim = 0;
-  smenu.anim_state = 0;
-}
-
 // L/R: the next (or previous) row whose name starts with another letter.
 static int xmb_jump(int sel, int cnt, int dir) {
   const char c = xmb_row_initial(sel);
@@ -638,6 +672,12 @@ static int xmb_jump(int sel, int cnt, int dir) {
   return i;
 }
 
+static void xmb_enter(unsigned sub) {
+  xm.sub = sub;
+  xm.level = 1;
+  xm.sel1 = 0;
+}
+
 SIZE_OPT static void keypress_xmb(unsigned newkeys) {
   if (newkeys)
     xm.moved = frame_count;
@@ -648,7 +688,8 @@ SIZE_OPT static void keypress_xmb(unsigned newkeys) {
       xm.cat++;
     return;
   }
-  if (xm.level && (newkeys & (KEY_BUTTLEFT | KEY_BUTTB))) {
+  // (in a settings group left/right change the values)
+  if (xm.level && (newkeys & (KEY_BUTTB | (xmb_setl1() ? 0 : KEY_BUTTLEFT)))) {
     xm.level = 0;
     return;
   }
@@ -682,36 +723,39 @@ SIZE_OPT static void keypress_xmb(unsigned newkeys) {
       keypress_menu_browse(act | (newkeys & KEY_BUTTB));
     return;
   case XC_SET:
-    if (newkeys & KEY_BUTTA)
-      xmb_open_sys(s < SetGrpCNT ? (unsigned)s : SysTabInfo);
+    if (!xm.level) {
+      if (newkeys & (KEY_BUTTA | KEY_BUTTRIGHT))
+        xmb_enter(s);
+    } else if (xm.sub == XMB_SETINFO) {
+      if ((newkeys & KEY_BUTTA) && s == XMB_INFO_N)
+        enable_flashing = !enable_flashing;
+    } else if (newkeys & (KEY_BUTTA | KEY_BUTTLEFT | KEY_BUTTRIGHT)) {
+      xmb_set_sync();
+      keypress_menu_settings(newkeys & (KEY_BUTTA | KEY_BUTTLEFT | KEY_BUTTRIGHT));
+    }
     return;
   case XC_TOOLS:
     if (!(newkeys & KEY_BUTTA))
       return;
-    if (s == 0)
-      tools_open_stats();
-    else if (s == 1)
-      tools_open_bakgames();
-    else if (s == 2)
-      lib_scan();
-    else
-      xmb_open_sys(SysTabTools);
+    if (xmb_tool(s) == ToolsMAX) {
+      if (!xm.walking)
+        xmb_scan_start();
+    } else {
+      smenu.tools.selector = xmb_tool(s);
+      keypress_menu_tools(KEY_BUTTA);
+    }
     return;
   }
 
   if (!xm.level && (xm.cat == XC_GBA || xm.cat == XC_OTHER)) {
     if (!(newkeys & (KEY_BUTTA | KEY_BUTTRIGHT)))
       return;
-    if (xm.cat == XC_GBA && lib_nth(XK_GBA, s) < 0) {
-      if (newkeys & KEY_BUTTA)
-        lib_scan();
-      return;
-    }
-    xm.sub = xm.cat == XC_GBA ? lib_nth(XK_GBA, s) : bit_nth(lib_others(), s);
-    xm.level = 1;
-    xm.sel1 = 0;
-    if (xm.built != xmb_list_key())
-      xmb_build(xmb_list_key());
+    if (xm.cat == XC_OTHER)
+      xmb_enter(bit_nth(lib_kinds() & ((1U << XK_TXT) - 2), s));
+    else if (s < (int)xm.vcnt)
+      xmb_enter(XA->view[s]);
+    else if ((newkeys & KEY_BUTTA) && !xm.walking)
+      xmb_scan_start();
     return;
   }
 
@@ -726,26 +770,17 @@ SIZE_OPT static void keypress_xmb(unsigned newkeys) {
     fav_toggle(path);
 }
 
-// Between frames: reads the library and makes the list of the view once the cursor rests.
+// Between frames: the scan goes on while the menu is idle (not while a direction is held).
 static bool xmb_background_work(void) {
-  if (!xmb_on() || spop.pop_num || spop.qpop.message || spop.alert_msg)
+  if (!xmb_on() || !xm.walking || spop.pop_num || spop.qpop.message || spop.alert_msg)
     return false;
-  if ((curr_pressed_keys() & keyrep) || frame_count - xm.moved < ART_DELAY_FRAMES)
+  if (curr_pressed_keys() & keyrep)
     return false;
-  const bool needlib = xm.cat == XC_GBA || xm.cat == XC_OTHER || xm.cat == XC_READ || xm.cat == XC_IMG;
-  if (needlib && !xm.lib_state) {
-    lib_need();
-    return true;
-  }
-  const unsigned k = xmb_list_key();
-  if (k && xm.built != k) {
-    xmb_build(k);
-    return true;
-  }
-  return false;
+  return xmb_scan_step() && (xmb_view_key() || xm.cat == XC_OTHER || xm.cat == XC_TOOLS);
 }
 
-// The icons and the first letters (assets), into the extra area. Again after it was lost.
+// The icons and the first letters (assets), into the extra area. Again after it was lost (the
+// scan is lost too then).
 SIZE_OPT static void xmb_assets(void) {
   set_supercard_mode(MAPPED_SDRAM, true, false);
   const void *p = get_vfile_ptr("XMBI");
@@ -758,13 +793,15 @@ SIZE_OPT static void xmb_assets(void) {
   if (p)
     apunpack16((const uint8_t*)p, (uint8_t*)XA->pyin);
   set_supercard_mode(MAPPED_SDRAM, true, true);
-  xm.built = 0;
+  if (xm.dir_open)
+    f_closedir(&xm.dir);
+  xm.dir_open = xm.walking = xm.scanned = false;
+  xm.ndirs = xm.nvisit = xm.poolsz = 0;
+  xm.vkey = ~0U;
 }
 
 static void xmb_init(void) {
   xmb_assets();
   xm.cat = XC_RECENT;
   xm.cat_g.key = xm.row_g.key = -1;
-  xm.lib_state = 0;
-  xm.built = 0;
 }

@@ -2,7 +2,7 @@
 VERSION_WORD := 0x00000018
 # Fork name and revision, shown after the upstream version (upstream 0.24 -> "0.24 Long v52"). Display only.
 CUSTOM_NAME := Long
-CUSTOM_VERSION ?= 53
+CUSTOM_VERSION ?= 54
 # Languages built in (English + these): the others cost ~35KB of EWRAM. Use SFW_LANGS= (empty) for all of them.
 SFW_LANGS ?= zh
 export SFW_LANGS
@@ -253,8 +253,9 @@ firmware.ewram.gba.comp:	firmware.ewram.gba ./upkr.elf
 	./apultra.elf $< $@
 
 # Menu icon tiles (an asset, they don't take EWRAM)
+# (built with the board defines: some icons only exist on some boards, the indexes must match)
 res/icons.bin:	src/res/icons.h tools/icons-bin.c
-	gcc -O1 -o icons-bin.elf tools/icons-bin.c && ./icons-bin.elf $@
+	gcc -O1 $(filter-out -D__GBA__,$(GLOBAL_DEFINES)) -o icons-bin.elf tools/icons-bin.c && ./icons-bin.elf $@
 
 res/icons.bin.comp:	res/icons.bin apultra.elf
 	./apultra.elf $< $@
