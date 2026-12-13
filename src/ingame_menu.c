@@ -678,27 +678,27 @@ void draw_popup(uint8_t *fb) {
   selbarpos = NOSELBAR;   // Disable bar to ensure we do not overdraw
 }
 
-#define MAIN_Y0     30          // Main menu: first row and row pitch (8 entries)
-#define MAIN_DY     15
+#define MAIN_Y0     28          // Main menu: first row and row pitch (9 entries)
+#define MAIN_DY     14
+#define MAIN_N       9
+
+static unsigned game_mode;      // The game's video mode (DISPCNT), read when the menu opens
+static bool shot_possible(void);
 
 void draw_main_menu(uint8_t *fb, unsigned framen) {
   bool havess = num_mem_savestates || num_dsk_savestates;
   // (no "resume game" entry: B goes back to the game)
-  draw_text(msgs[ingame_menu_lang][IMENU_MAIN6_GUIDE],      fb, 24, MAIN_Y0 + MAIN_DY*0, !guide_file[0] ? SH_COLOR : HI_COLOR);
-  draw_text(msgs[ingame_menu_lang][IMENU_MAIN8_IMAGES],     fb, 24, MAIN_Y0 + MAIN_DY*1, !guide_file[0] ? SH_COLOR : HI_COLOR);
-  draw_text(msgs[ingame_menu_lang][IMENU_MAIN1_RESET],      fb, 24, MAIN_Y0 + MAIN_DY*2, HI_COLOR);
-  draw_text(msgs[ingame_menu_lang][IMENU_MAIN2_FLUSH_SAVE], fb, 24, MAIN_Y0 + MAIN_DY*3, !savefile_pattern[0] ? SH_COLOR : HI_COLOR);
-  draw_text(msgs[ingame_menu_lang][IMENU_MAIN3_SSTATE],     fb, 24, MAIN_Y0 + MAIN_DY*4, !havess ? SH_COLOR : HI_COLOR);
-  draw_text(msgs[ingame_menu_lang][IMENU_MAIN4_RTC],        fb, 24, MAIN_Y0 + MAIN_DY*5, !has_rtc_support ? SH_COLOR : HI_COLOR);
-  draw_text(msgs[ingame_menu_lang][IMENU_MAIN5_CHEATS],     fb, 24, MAIN_Y0 + MAIN_DY*6, !cheat_base_addr ? SH_COLOR : HI_COLOR);
-  draw_text(msgs[ingame_menu_lang][IMENU_MAIN7_SLEEP],      fb, 24, MAIN_Y0 + MAIN_DY*7, HI_COLOR);
-
-  // A short description of each entry, dimmed, on the right
-  static const uint8_t lbls[8] = { IMENU_MAIN6_GUIDE, IMENU_MAIN8_IMAGES, IMENU_MAIN1_RESET, IMENU_MAIN2_FLUSH_SAVE, IMENU_MAIN3_SSTATE,
-                                   IMENU_MAIN4_RTC, IMENU_MAIN5_CHEATS, IMENU_MAIN7_SLEEP };
-  static const uint8_t dscs[8] = { IMENU_DSC_GUIDE, IMENU_DSC_IMAGES, IMENU_DSC_RESET, IMENU_DSC_SAVE, IMENU_DSC_SSTATE,
-                                   IMENU_DSC_RTC, IMENU_DSC_CHEATS, IMENU_DSC_SLEEP };
-  for (unsigned i = 0; i < 8; i++) {
+  static const uint8_t lbls[MAIN_N] = { IMENU_MAIN6_GUIDE, IMENU_MAIN8_IMAGES, IMENU_MAIN9_SHOT, IMENU_MAIN1_RESET,
+                                        IMENU_MAIN2_FLUSH_SAVE, IMENU_MAIN3_SSTATE, IMENU_MAIN4_RTC, IMENU_MAIN5_CHEATS,
+                                        IMENU_MAIN7_SLEEP };
+  static const uint8_t dscs[MAIN_N] = { IMENU_DSC_GUIDE, IMENU_DSC_IMAGES, IMENU_DSC_SHOT, IMENU_DSC_RESET,
+                                        IMENU_DSC_SAVE, IMENU_DSC_SSTATE, IMENU_DSC_RTC, IMENU_DSC_CHEATS,
+                                        IMENU_DSC_SLEEP };
+  const bool avail[MAIN_N] = { guide_file[0], guide_file[0], shot_possible(), true, savefile_pattern[0], havess,
+                               has_rtc_support, cheat_base_addr, true };
+  for (unsigned i = 0; i < MAIN_N; i++) {
+    draw_text(msgs[ingame_menu_lang][lbls[i]], fb, 24, MAIN_Y0 + MAIN_DY*i, avail[i] ? HI_COLOR : SH_COLOR);
+    // A short description of each entry, dimmed, on the right
     const char *d = msgs[ingame_menu_lang][dscs[i]];
     const int room = BAR_X1 - 8 - (24 + font_width(msgs[ingame_menu_lang][lbls[i]]) + 10);
     const int w = MIN((int)font_width(d), room);
@@ -1964,9 +1964,202 @@ bool action_sleep() {
   return true;                                   // Back to the game
 }
 
+// Screenshot of the game's screen (to /screenshots, a 24 bit BMP). Only the bitmap modes (3, 4, 5)
+// can be rebuilt exactly: in the tile modes the BG scroll registers are write-only, so nobody can
+// read where the game had scrolled them to.
+#define SHOT_DIR      "/screenshots"
+
+static bool shot_possible(void) {
+  return game_mode >= 3 && game_mode <= 5;
+}
+
+// What the line renderer reads, copied out of the spill area (it is in SDRAM, the SD card
+// interface may need it unmapped): palette, OAM, the low KiB of the OBJ tiles and a bitmap row.
+typedef struct {
+  uint16_t pal[512];
+  uint16_t oam[512];
+  uint8_t objlo[1024];          // OBJ VRAM 0x14000-0x143FF (the rest was not spilled)
+  uint16_t row[SCREEN_WIDTH];
+  unsigned dispcnt, bgp;
+} t_shot;
+
+static inline unsigned shot_obj8(const t_shot *st, unsigned off) {     // off: from 0x10000
+  return off < 0x4000 ? 0 : off < 0x4400 ? st->objlo[off - 0x4000] : MEM_VRAM_U8[0x10000 + off];
+}
+
+// Renders screen line y (GBA colors) with the bitmap BG and the sprites
+static void shot_line(const t_shot *st, unsigned y, uint16_t *col) {
+  static const uint8_t osz[3][4][2] = {
+    { {8, 8}, {16, 16}, {32, 32}, {64, 64} },
+    { {16, 8}, {32, 8}, {32, 16}, {64, 32} },
+    { {8, 16}, {8, 32}, {16, 32}, {32, 64} },
+  };
+  uint8_t prio[SCREEN_WIDTH];
+  const unsigned dcnt = st->dispcnt, mode = dcnt & 7;
+  const unsigned back = st->pal[0];
+
+  for (unsigned x = 0; x < SCREEN_WIDTH; x++) {
+    int c = -1;
+    if (dcnt & 0x400) {
+      if (mode == 3)
+        c = st->row[x] & 0x7FFF;
+      else if (mode == 4) {
+        unsigned i = ((const uint8_t*)st->row)[x];
+        if (i)
+          c = st->pal[i];
+      }
+      else if (x < 160 && y < 128)
+        c = st->row[x] & 0x7FFF;
+    }
+    col[x] = c < 0 ? back : c;
+    prio[x] = c < 0 ? 4 : st->bgp;
+  }
+
+  if (!(dcnt & 0x1000))
+    return;
+  for (int o = 127; o >= 0; o--) {
+    const unsigned a0 = st->oam[o * 4], a1 = st->oam[o * 4 + 1], a2 = st->oam[o * 4 + 2];
+    const bool aff = a0 & 0x100;
+    if ((!aff && (a0 & 0x200)) || ((a0 >> 10) & 3) == 2 || (a0 >> 14) == 3)
+      continue;                               // Hidden, an OBJ window or a bad shape
+    const unsigned w = osz[a0 >> 14][a1 >> 14][0], h = osz[a0 >> 14][a1 >> 14][1];
+    const unsigned dbl = (aff && (a0 & 0x200)) ? 2 : 1, bw = w * dbl, bh = h * dbl;
+    int sy = a0 & 0xFF, sx = a1 & 0x1FF;
+    if (sy >= 160) sy -= 256;
+    if (sx >= 240) sx -= 512;
+    const int ly = (int)y - sy;
+    if (ly < 0 || ly >= (int)bh)
+      continue;
+    const unsigned tile = a2 & 0x3FF, op = (a2 >> 10) & 3, bank = (a2 >> 12) << 4;
+    if (tile < 512)
+      continue;                               // (not shown in the bitmap modes)
+    const bool c8 = a0 & 0x2000;
+    const unsigned tstep = c8 ? 2 : 1, rowt = (dcnt & 0x40) ? (w / 8) * tstep : 32;
+    int pa = 256, pb = 0, pc = 0, pd = 256;
+    if (aff) {
+      const unsigned g = ((a1 >> 9) & 31) * 16;
+      pa = (int16_t)st->oam[g + 3]; pb = (int16_t)st->oam[g + 7];
+      pc = (int16_t)st->oam[g + 11]; pd = (int16_t)st->oam[g + 15];
+    }
+    for (unsigned px = 0; px < bw; px++) {
+      const int x = sx + (int)px;
+      if (x < 0 || x >= SCREEN_WIDTH || op > prio[x])
+        continue;
+      int tx, ty;
+      if (aff) {
+        const int dx = (int)px - (int)bw / 2, dy = ly - (int)bh / 2;
+        tx = ((pa * dx + pb * dy) >> 8) + (int)w / 2;
+        ty = ((pc * dx + pd * dy) >> 8) + (int)h / 2;
+        if (tx < 0 || ty < 0 || tx >= (int)w || ty >= (int)h)
+          continue;
+      } else {
+        tx = (a1 & 0x1000) ? (int)w - 1 - (int)px : (int)px;
+        ty = (a1 & 0x2000) ? (int)h - 1 - ly : ly;
+      }
+      const unsigned t = (tile + (ty >> 3) * rowt + (tx >> 3) * tstep) & 0x3FF;
+      unsigned i;
+      if (c8)
+        i = shot_obj8(st, t * 32 + (ty & 7) * 8 + (tx & 7));
+      else {
+        i = shot_obj8(st, t * 32 + (ty & 7) * 4 + ((tx & 7) >> 1));
+        i = (tx & 1) ? i >> 4 : i & 15;
+        if (i)
+          i += bank;
+      }
+      if (i) {
+        col[x] = st->pal[256 + i];
+        prio[x] = op;
+      }
+    }
+  }
+}
+
+bool action_screenshot() {
+  if (!shot_possible()) {
+    popup.msg = msgs[ingame_menu_lang][IMENU_SHOT_TILE];
+    return false;
+  }
+  // File name: the ROM's name and the first free number
+  char base[128] = "shot";
+  if (guide_file[0]) {
+    strncpy(base, file_basename(guide_file), sizeof(base) - 1);
+    base[sizeof(base) - 1] = 0;
+    char *dot = (char*)find_extension(base);
+    if (dot && dot > base)
+      dot[-1] = 0;
+  }
+  char fn[192];
+  f_mkdir(SHOT_DIR);
+  unsigned n = 1;
+  for (; n < 1000; n++) {
+    npf_snprintf(fn, sizeof(fn), SHOT_DIR "/%s %03u.bmp", base, n);
+    if (!check_file_exists(fn))
+      break;
+  }
+  FIL fd;
+  if (n >= 1000 || FR_OK != f_open(&fd, fn, FA_WRITE | FA_CREATE_ALWAYS)) {
+    popup.msg = msgs[ingame_menu_lang][IMENU_SHOT_ERR];
+    return false;
+  }
+
+  static const uint8_t hdr[54] __attribute__((aligned(4))) = {
+    'B', 'M', 0x36, 0xC2, 0x01, 0, 0, 0, 0, 0, 54, 0, 0, 0,       // 115254 bytes, pixels at 54
+    40, 0, 0, 0, 240, 0, 0, 0, 160, 0, 0, 0, 1, 0, 24, 0,         // 240x160 (bottom-up), 24 bit
+    0, 0, 0, 0, 0, 0xC2, 0x01, 0, 0x13, 0x0B, 0, 0, 0x13, 0x0B, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  };
+  t_shot st;
+  uint16_t col[SCREEN_WIDTH];
+  const t_spilled_region *sp = (const t_spilled_region*)spill_addr;
+  const unsigned mode = game_mode;
+  set_supercard_mode(MAPPED_SDRAM, true, false);         // (the spill area)
+  memory_copy32((uint32_t*)st.pal, (const uint32_t*)sp->palette, sizeof(st.pal) / 4);
+  memory_copy32((uint32_t*)st.oam, (const uint32_t*)sp->oam, sizeof(st.oam) / 4);
+  memory_copy32((uint32_t*)st.objlo, (const uint32_t*)&sp->low_vram[0x14000], sizeof(st.objlo) / 4);
+  st.dispcnt = sp->dispcnt;
+  st.bgp = sp->bg_cnt[2] & 3;
+  set_supercard_mode(MAPPED_SDRAM, true, true);
+  const unsigned page = (st.dispcnt & 0x10) ? 0xA000 : 0;
+  const unsigned rbytes = mode == 3 ? 480 : mode == 4 ? 240 : 320;
+  const unsigned rbase = mode == 3 ? 0 : page;
+
+  // Written in whole aligned 512 byte blocks: FatFs passes the caller's buffer straight to the SD
+  // driver for whole sectors, and the driver needs it aligned.
+  uint32_t wbuf[128];
+  uint8_t *wb = (uint8_t*)wbuf;
+  unsigned wn = sizeof(hdr);
+  memcpy(wb, hdr, sizeof(hdr));
+  UINT wr;
+  bool ok = true;
+  for (int y = SCREEN_HEIGHT - 1; ok && y >= 0; y--) {
+    if (mode != 5 || y < 128) {
+      set_supercard_mode(MAPPED_SDRAM, true, false);
+      memory_copy32((uint32_t*)st.row, (const uint32_t*)&sp->low_vram[rbase + y * rbytes], rbytes / 4);
+      set_supercard_mode(MAPPED_SDRAM, true, true);
+    }
+    shot_line(&st, y, col);
+    for (unsigned x = 0; x < SCREEN_WIDTH; x++)
+      for (unsigned sh = 10; (int)sh >= 0; sh -= 5) {       // B, G, R
+        const unsigned c = (col[x] >> sh) & 31;
+        wb[wn++] = (c << 3) | (c >> 2);
+        if (wn == sizeof(wbuf)) {
+          ok = ok && FR_OK == f_write(&fd, wb, wn, &wr) && wr == wn;
+          wn = 0;
+        }
+      }
+  }
+  if (wn)
+    ok = ok && FR_OK == f_write(&fd, wb, wn, &wr) && wr == wn;
+  ok = (FR_OK == f_close(&fd)) && ok;
+  if (!ok)
+    f_unlink(fn);
+  popup.msg = msgs[ingame_menu_lang][ok ? IMENU_SHOT_OK : IMENU_SHOT_ERR];
+  return false;
+}
+
 const menu_action_fn mainacts[] = {
   action_guide_menu,
   action_images_menu,
+  action_screenshot,
   action_reset_menu,
   action_save_menu,
   action_sstate_menu,
@@ -2032,7 +2225,7 @@ typedef struct {
 } t_menu_def;
 
 const t_menu_def menudata [] = {
-  { draw_main_menu,   mainacts,   NULL,   8, NULL,  true },
+  { draw_main_menu,   mainacts,   NULL,   MAIN_N, NULL,  true },
   { draw_reset_menu,  resetacts,  NULL,   4, NULL,  true },
   { draw_save_menu,   saveacts,   NULL,   4, NULL,  true },
   { draw_states_menu, statesacts, sstkey, 3, NULL,  true },
@@ -2173,6 +2366,9 @@ void ingame_menu_loop(uint32_t *use_cheats_hook) {
 
   num_mem_savestates = MIN(MAX_MEM_SLOTS, (scratch_size >> 10) / SAVESTATE_SIZE_KB);
   num_dsk_savestates = savestate_pattern[0] ? MAX_DISK_SLOTS : 0;
+
+  set_supercard_mode(MAPPED_SDRAM, true, false);   // (the spill area)
+  game_mode = ((const t_spilled_region*)spill_addr)->dispcnt & 7;
 
   // Read RTC values and speed
   timestamp2date(get_undef_lr(), &rtc_date);

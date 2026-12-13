@@ -393,6 +393,11 @@ en_menu_strings = [
   "IMENU_DSC_GUIDE":        "The ROM's .txt",
   "IMENU_MAIN8_IMAGES":     "Image guide",
   "IMENU_DSC_IMAGES":       "BMPs in the ROM's folder",
+  "IMENU_MAIN9_SHOT":       "Screenshot",
+  "IMENU_DSC_SHOT":         "BMP in /screenshots",
+  "IMENU_SHOT_OK":          "Screenshot saved in /screenshots",           # igm-alertmsg
+  "IMENU_SHOT_ERR":         "Could not write the screenshot",             # igm-alertmsg
+  "IMENU_SHOT_TILE":        "Only for games drawn in bitmap mode",        # igm-alertmsg
   "IMENU_IMG_NONE":         "No BMP in the folder named like the ROM",   # igm-alertmsg
   "IMENU_IMG_BAD":          "Cannot show this BMP",                       # igm-alertmsg
   "IMENU_DSC_RESET":        "Restart or quit",
