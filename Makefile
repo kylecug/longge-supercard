@@ -3,7 +3,7 @@ VERSION_WORD := 0x00000018
 # Fork name and revision, shown after the upstream version (upstream 0.24 -> "0.24 Long v52"). Display only.
 CUSTOM_NAME := Longge SC
 # Shown as v0.55 and so on; "make bump-version" adds one (done for every release of this fork)
-CUSTOM_VERSION ?= 58
+CUSTOM_VERSION ?= 59
 # Languages built in (English + these): the others cost ~35KB of EWRAM. Use SFW_LANGS= (empty) for all of them.
 SFW_LANGS ?= zh
 export SFW_LANGS
@@ -46,6 +46,8 @@ else ifeq ($(BOARD),chis)
   # Can't be over 2MiB (hardlimit)
   MAXFSIZE = 2048
   FWFLAVOUR = "Chis"
+  # Rescue loader in the first flash sector (128KiB), main firmware after it (see src/rescue)
+  RESCUE = 1
 else
   $(error No valid board specified in BOARD)
 endif
@@ -84,6 +86,15 @@ ifeq ($(BUNDLE_OTHER_EMULATORS),1)
 endif
 
 BASEFLAGS=$(GLOBAL_DEFINES) -mcpu=arm7tdmi -mtune=arm7tdmi
+
+# Rescue loader (src/rescue): stage0 + rescue program in the first 128KiB, the main firmware is
+# built for 0x08020000. RESCUE_VERSION is stored in the image header (0xDC, "RC" tag).
+RESCUE_VERSION := 1
+ifeq ($(RESCUE),1)
+  GLOBAL_DEFINES += -DRESCUE_LOADER -DRESCUE_VERSION=$(RESCUE_VERSION)
+  BOOTFLAGS = -DIMAGE_OFF=0x20000 -Wl,--section-start=.text=0x08020000
+  RESCUEDEPS = stage0.bin
+endif
 
 CFLAGS=-O2 -ggdb \
        $(BASEFLAGS) $(PAYLOADFLAGS) \
@@ -193,12 +204,48 @@ INFILES=src/gba_ewram_crt0.S \
         src/fonts/font_render.c \
         ${FATFSFILES}
 
-all:	$(FWBINFILES) $(BIEMUFILES) $(BIFONTFILES) $(UIASSETS) directsave.payload ingame_trampoline.payload
+all:	$(FWBINFILES) $(BIEMUFILES) $(BIFONTFILES) $(UIASSETS) directsave.payload ingame_trampoline.payload $(RESCUEDEPS)
 	# Wrap the firmware around a ROM->EWRAM loader
-	$(CC) $(CFLAGS) -o firmware.elf rom_boot.S -T ldscripts/gba_romboot.ld -nostartfiles -nostdlib -Wl,--defsym,MAX_FLASH_SIZE=$(MAXFSIZE)K
+	$(CC) $(CFLAGS) $(BOOTFLAGS) -o firmware.elf rom_boot.S -T ldscripts/gba_romboot.ld -nostartfiles -nostdlib -Wl,--defsym,MAX_FLASH_SIZE=$(MAXFSIZE)K
 	$(OBJCOPY) --output-target=binary firmware.elf superfw.gba
 	# Fix the header/checksum.
 	./tools/fw-fixer.py superfw.gba
+ifeq ($(RESCUE),1)
+	# Rescue loader in front (128KiB), then the main firmware; the header covers the whole file
+	cat stage0.bin superfw.gba > superfw.full.gba
+	mv superfw.full.gba superfw.gba
+	./tools/fw-fixer.py superfw.gba
+endif
+
+# Rescue loader: texts rendered at build time with the 12px font (it has no font of its own)
+src/autogen/rescue_text.h:	tools/rescue-text.c res/fonts-ext.pack src/fonts/font_render.c src/utf_util.c
+	mkdir -p src/autogen/
+	gcc -O1 -DNO_SUPERCARD_INIT -Isrc -Isrc/fonts -o rescue-text.elf tools/rescue-text.c src/fonts/font_render.c src/utf_util.c
+	./rescue-text.elf res/fonts-ext.pack $@
+
+RESCUEFILES=src/rescue/crt0.S \
+            src/rescue/rescue.c \
+            src/flash.c \
+            src/sha256.c \
+            src/crc.c \
+            src/supercard_driver.c \
+            src/supercard_io.S \
+            ${FATFSFILES}
+
+RESCUE_CFLAGS=-Os -ggdb \
+              $(BASEFLAGS) -DFF_FS_READONLY=1 \
+              -DFW_MAX_SIZE_KB=$(MAXFSIZE) -DFW_FLAVOUR="\"$(FWFLAVOUR)\"" \
+              -Wall -Isrc -I. -mthumb -flto
+
+rescue.payload:	$(RESCUEFILES) src/autogen/rescue_text.h ldscripts/gba_rescue.ld
+	$(CC) $(RESCUE_CFLAGS) -o rescue.elf $(RESCUEFILES) -T ldscripts/gba_rescue.ld \
+			-nostartfiles -Wl,-Map=rescue.map -Wl,--print-memory-usage
+	$(OBJCOPY) --output-target=binary rescue.elf rescue.payload
+
+stage0.bin:	src/rescue/stage0.S src/gbaheader.inc rescue.payload ldscripts/gba_stage0.ld
+	$(CC) $(CFLAGS) -o stage0.elf src/rescue/stage0.S -T ldscripts/gba_stage0.ld -nostartfiles -nostdlib
+	$(OBJCOPY) --output-target=binary --pad-to=0x08020000 --gap-fill=0xff stage0.elf stage0.bin
+	test `stat -c %s stage0.bin` -eq 131072
 
 firmware.ewram.gba: $(INFILES) $(wildcard src/*.inc.c) ingamemenu.payload.comp ingamemenu.head superfw.dldi.payload directsave.payload ingame_trampoline.payload src/autogen/sighash.h src/autogen/messages_data.h ldscripts/gba_ewram.ld.i
 	# Build the actual firmware image
@@ -296,5 +343,5 @@ bump-version:
 	grep '^CUSTOM_VERSION' Makefile
 
 clean:
-	rm -f ldscripts/*.i *.gba *.elf *.payload *.head *.map res/*.comp res/gbk2uni.bin res/icons.bin res/xmb.bin emu/*.comp *.comp src/autogen/*
+	rm -f ldscripts/*.i *.gba *.elf *.payload *.head *.map stage0.bin res/*.comp res/gbk2uni.bin res/icons.bin res/xmb.bin emu/*.comp *.comp src/autogen/*
 

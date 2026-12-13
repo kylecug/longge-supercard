@@ -16,3 +16,4 @@ res/xmb.bin
 # API keys (never commit)
 Gemini_API_KEY
 Openrouter_API_KEY
+stage0.bin

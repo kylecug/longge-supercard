@@ -327,6 +327,9 @@ enum {
   ToolsBatteryTest,
   ToolsSDBench,
   ToolsFlashBak,
+  #ifdef RESCUE_LOADER
+  ToolsRescue,      // Is the rescue loader (src/rescue) in the flash?
+  #endif
   #ifdef SUPPORT_NORGAMES
   ToolsFlashClr,
   #endif
@@ -434,6 +437,7 @@ enum {
   FlashingChecking = 2,
   FlashingErasing  = 3,
   FlashingWriting  = 4,
+  FlashingVerifying = 5,
 };
 
 enum {
@@ -592,6 +596,9 @@ static struct {
       uint16_t lg_ver;                    // Longge SC version of the image (0: another firmware)
       uint32_t fw_size;                   // Size in bytes reported by stat.
       unsigned curr_state;                // Flashing FSM state.
+      uint32_t prog_done, prog_total;     // Progress of the current step (bytes)
+      uint32_t main_size;                 // Image with the rescue loader: size of its main firmware
+      uint8_t rescue;                     // RescueNone, RescueKeep, RescueInstall, RescueLose
     } update;
 
     // Not really a pop up, but used as "popup" data for menu questions.
@@ -1413,6 +1420,35 @@ void start_emu_game(const t_emu_loader *ldinfo, const char *fn, uint32_t fs) {
 static char fwchoice_fn[MAX_FN_LEN];
 static uint32_t fwchoice_size;
 
+// Rescue loader (src/rescue): images built with it carry an "RC" tag in their header (0xDC) and have
+// the main firmware (with its own header) at 128KiB. A firmware update keeps the loader that is in
+// the flash: it only writes the main firmware, after it.
+enum { RescueNone, RescueKeep, RescueInstall, RescueLose };
+#define RESCUE_MAIN_OFF   0x20000
+
+#ifdef RESCUE_LOADER
+
+// Rescue loader version of an image header, 0 if it has none
+static unsigned rescue_hdr_version(const uint8_t *h) {
+  uint32_t rc;
+  memcpy(&rc, &h[0xDC], sizeof(rc));
+  return check_superfw(h, NULL) && (rc >> 16) == 0x5243 ? (rc & 0xFFFF) ?: 1 : 0;
+}
+
+// Rescue loader version in the flash (0: none)
+static unsigned rescue_flash_version() {
+  uint8_t h[512];
+  flash_read(ROM_FLASHFIRMW_ADDR, h, sizeof(h));
+  return rescue_hdr_version(h);
+}
+
+// The flash can be erased from 128KiB on without touching the first 128KiB
+static bool rescue_flash_ok() {
+  return flashinfo.blksize && flashinfo.blksize <= RESCUE_MAIN_OFF &&
+         !(RESCUE_MAIN_OFF % flashinfo.blksize);
+}
+#endif
+
 static void browser_open_fw_flash(const char *fn, uint32_t fs) {
   // A SuperFW firmware update is selected!
   if (!enable_flashing)
@@ -1439,6 +1475,24 @@ static void browser_open_fw_flash(const char *fn, uint32_t fs) {
         spop.p.update.lg_ver = spop.p.update.issfw && (lg >> 16) == 0x4C47 ? lg & 0xFFFF : 0;
         spop.p.update.fw_size = fs;
         spop.p.update.curr_state = FlashingReady;
+        spop.p.update.prog_done = spop.p.update.prog_total = 0;
+        spop.p.update.main_size = 0;
+        spop.p.update.rescue = RescueNone;
+        #ifdef RESCUE_LOADER
+        // Rescue loader: in the file (with a main firmware header at 128KiB) and in the flash?
+        if (rescue_hdr_version(tmp) && FR_OK == f_lseek(&fd, RESCUE_MAIN_OFF) &&
+            FR_OK == f_read(&fd, tmp, sizeof(tmp), &rdbytes) && rdbytes == sizeof(tmp) &&
+            check_superfw(tmp, NULL)) {
+          uint32_t msz;
+          memcpy(&msz, &tmp[0xCC], sizeof(msz));
+          if (msz >= sizeof(tmp) && msz <= fs - RESCUE_MAIN_OFF)
+            spop.p.update.main_size = msz;
+        }
+        const bool inflash = rescue_flash_version() != 0;
+        spop.p.update.rescue = spop.p.update.main_size ?
+                                 (inflash && rescue_flash_ok() ? RescueKeep : RescueInstall) :
+                                 (inflash ? RescueLose : RescueNone);
+        #endif
         spop.pop_num = POPUP_FWFLASH;
         strbcpy(spop.p.update.fn, fn, sizeof(spop.p.update.fn));
       }
@@ -2789,10 +2843,10 @@ void render_browser(volatile uint8_t *frame) {
 }
 
 // Windows of the firmware flashing, save file and RTC pop-ups (on top of the page).
-#define FW_L        20
-#define FW_R        220
-#define FW_T        40
-#define FW_B        (FW_T + 96)
+#define FW_L        16
+#define FW_R        224
+#define FW_T        14
+#define FW_B        (FW_T + 132)
 #define SV_L        30
 #define SV_R        210
 #define SV_T        34
@@ -2801,6 +2855,22 @@ void render_browser(volatile uint8_t *frame) {
 #define RT_R        200
 #define RT_T        50
 #define RT_B        (RT_T + 78)
+
+// "1,662" (16 byte buffer)
+static void thousands_str(char *out, unsigned n) {
+  char tmp[16];
+  unsigned l = 0, o = 0;
+  do {
+    tmp[l++] = '0' + n % 10;
+    n /= 10;
+  } while (n);
+  while (l--) {
+    out[o++] = tmp[l];
+    if (l && (l % 3) == 0)
+      out[o++] = ',';
+  }
+  out[o] = 0;
+}
 
 SIZE_OPT void render_fw_flash_popup(volatile uint8_t *frame) {
   box_clipped(frame, FW_L, FW_R, FW_T, FW_B, FG_COLOR, BG_COLOR);
@@ -2827,15 +2897,39 @@ SIZE_OPT void render_fw_flash_popup(volatile uint8_t *frame) {
     draw_central_text(msgs[lang_id][MSG_FWUPD_UNK], frame, 120, FW_T + 30);
   }
 
-  const char *smsg[] = {
-    msgs[lang_id][MSG_FWUPD_GO],
-    msgs[lang_id][MSG_FWUPD_LOADING],
-    msgs[lang_id][MSG_FWUPD_CHECKING],
-    msgs[lang_id][MSG_FWUPD_ERASING],
-    msgs[lang_id][MSG_FWUPD_PROGRAM],
-  };
+  // What happens to the rescue loader
+  #ifdef RESCUE_LOADER
+  static const uint16_t rsmsg[] = { 0, MSG_FWUPD_RSKEEP, MSG_FWUPD_RSINST, MSG_FWUPD_RSLOSE };
+  if (spop.p.update.rescue)
+    draw_central_text_ovf(msgs[lang_id][rsmsg[spop.p.update.rescue]], frame, 120, FW_T + 70, FW_R - FW_L - 12);
+  #endif
 
-  draw_central_text(smsg[spop.p.update.curr_state], frame, 120, FW_T + (lv ? 72 : 66));
+  const unsigned st = spop.p.update.curr_state;
+  if (st == FlashingReady) {
+    draw_central_text(msgs[lang_id][MSG_FWUPD_GO], frame, 120, FW_T + 92);
+    return;
+  }
+
+  // Step n/5, its name, a bar and "1,123K / 1,662K"
+  static const uint16_t stepmsg[] = {
+    MSG_FWUPD_LOADING, MSG_FWUPD_CHECKING, MSG_FWUPD_ERASING, MSG_FWUPD_PROGRAM, MSG_FWUPD_VERIFY,
+  };
+  char tmp[64], a[16], b[16];
+  npf_snprintf(tmp, sizeof(tmp), msgs[lang_id][MSG_FWUPD_STEP], st, msgs[lang_id][stepmsg[st - 1]]);
+  draw_central_text(tmp, frame, 120, FW_T + 88);
+
+  const uint32_t total = spop.p.update.prog_total;
+  const uint32_t done = MIN(spop.p.update.prog_done, total);
+  const int bl = FW_L + 16, br = FW_R - 16, bt = FW_T + 106, bb = FW_T + 114;
+  round_box(frame, bl, br, bt, bb, FG_COLOR, BG_COLOR);
+  const int w = total ? (int)((uint64_t)(br - bl - 4) * done / total) : 0;
+  if (w)
+    round_box(frame, bl + 2, bl + 2 + MAX(w, 4), bt + 2, bb - 2, SEL_COLOR, SEL_COLOR);
+
+  thousands_str(a, done == total ? (total + 1023) / 1024 : done / 1024);
+  thousands_str(b, (total + 1023) / 1024);
+  npf_snprintf(tmp, sizeof(tmp), "%sK / %sK", a, b);
+  draw_central_text(tmp, frame, 120, FW_T + 116);
 }
 
 SIZE_OPT void render_sav_menu_popup(volatile uint8_t *frame) {
@@ -3627,6 +3721,12 @@ static void render_sys_settings(volatile uint8_t *frame, unsigned grp) {
 // Info tab: a few lines about the firmware/flash/patch database/SD card (left/right switch them)
 // and, below them, the firmware flashing unlock button with the risks.
 // The 3 lines of a page of the Info tab (buffers of 64 bytes)
+#ifdef RESCUE_LOADER
+  #define INFO_PAGES   5      // (the last one: how to use the rescue loader)
+#else
+  #define INFO_PAGES   4
+#endif
+
 SIZE_OPT static void info_lines(unsigned page, char *l0, char *l1, char *l2) {
   uint32_t vmaj = VERSION_WORD >> 16;
   uint32_t vmin = VERSION_WORD & 0xFFFF;
@@ -3651,11 +3751,20 @@ SIZE_OPT static void info_lines(unsigned page, char *l0, char *l1, char *l2) {
       npf_snprintf(l2, 64, "No CFI (fixed %dKiB)", FW_MAX_SIZE_KB);
     }
     break;
+  #ifdef RESCUE_LOADER
+  case INFO_PAGES - 1:
+    // How to use the rescue loader
+    npf_snprintf(l0, 64, "%s", msgs[lang_id][MSG_RESCUE_I0]);
+    npf_snprintf(l1, 64, "%s", msgs[lang_id][MSG_RESCUE_I1]);
+    npf_snprintf(l2, 64, "%s", msgs[lang_id][MSG_RESCUE_I2]);
+    break;
+  #endif
   case 2:
     npf_snprintf(l0, 64, "%s", msgs[lang_id][MSG_DBPINFO]);
     npf_snprintf(l1, 64, "%s - %s", pdbinfo.version, pdbinfo.date);
     npf_snprintf(l2, 64, "Game count: %lu", pdbinfo.patch_count);
     break;
+  case 3:
   default:
     npf_snprintf(l0, 64, "SD Card ID: %02x | %04x", sd_info.manufacturer, sd_info.oemid);
     human_size_kb(tmp2, sizeof(tmp2), sd_info.block_cnt / 2);
@@ -3678,7 +3787,7 @@ SIZE_OPT static void render_sys_info(volatile uint8_t *frame) {
   // Page indicator on the first line
   const int ty = SW_ROW0Y - 2 + sys_dy;
   char ind[16];
-  npf_snprintf(ind, sizeof(ind), "< %u/4 >", smenu.info.selector + 1U);
+  npf_snprintf(ind, sizeof(ind), "< %u/%u >", smenu.info.selector + 1U, INFO_PAGES);
   draw_text_ovf(l0, frame, x, ty, maxw - font_width(ind) - 8);
   draw_rightj_text(ind, frame, CW_RIGHT - 8, ty);
   draw_text_ovf(l1, frame, x, ty + 14, maxw);
@@ -3697,6 +3806,12 @@ SIZE_OPT static void render_sys_info(volatile uint8_t *frame) {
 
 // (the first two are the fork's, the others keep the order of their messages)
 static unsigned tools_msg(unsigned i) {
+  #ifdef RESCUE_LOADER
+  if (i == ToolsRescue)
+    return MSG_TOOLS_RESCUE;
+  if (i > ToolsRescue)
+    i--;
+  #endif
   return i == ToolsPlayStats ? MSG_TOOLS_STATS : i == ToolsSaveBak ? MSG_TOOLS_SAVBAK :
          MSG_TOOLS0_SDRAM + i - ToolsSDRAMTest;
 }
@@ -6407,86 +6522,169 @@ static void fw_reboot_cb(bool back) {
   launch_reset(false, false);
 }
 
+// Progress of the flashing pop-up: redraws it at the start and the end of a step, and every
+// ~120ms in between (a redraw takes a while, doing it for every piece would slow the flashing down)
+static void fw_progress(uint32_t done) {
+  static uint32_t lastt;
+  spop.p.update.prog_done = done;
+  if (done && done < spop.p.update.prog_total && systime() - lastt < 120)
+    return;
+  lastt = systime();
+  menu_render(1); menu_flip();
+}
+
+static void fw_step(unsigned state, uint32_t total) {
+  spop.p.update.curr_state = state;
+  spop.p.update.prog_total = total;
+  fw_progress(0);
+}
+
+// validate_superfw_checksum() (flash.c), in pieces with progress
+static bool fw_checksum(const uint8_t *fw, unsigned fwsize) {
+  uint32_t hsize;
+  memcpy(&hsize, &fw[0xCC], sizeof(hsize));
+  if (hsize != fwsize || fwsize < 256)
+    return false;
+  uint8_t hash[32] = {0};
+  SHA256_State st;
+  sha256_init(&st);
+  sha256_transform(&st, fw, 0xE0);
+  sha256_transform(&st, hash, 16);
+  for (unsigned off = 0xF0; off < fwsize; ) {
+    const unsigned n = MIN(fwsize - off, 32*1024);
+    sha256_transform(&st, &fw[off], n);
+    off += n;
+    fw_progress(off);
+  }
+  sha256_finalize(&st, hash);
+  return !memcmp(&fw[0xE0], hash, 16);
+}
+
+// Writes [off, off + size) of the image (in the scratch area) to the same offset of the flash
+static bool fw_program(unsigned off, unsigned size) {
+  #ifdef SUPPORT_NORGAMES
+  if (flashinfo.size && flashinfo.blksize && flashinfo.blkcount && flashinfo.blkwrite)
+    return flash_program_buffered(ROM_FLASHFIRMW_ADDR + off, &sdr_state->scratch[off], size, flashinfo.blkwrite);
+  #endif
+  return flash_program(ROM_FLASHFIRMW_ADDR + off, &sdr_state->scratch[off], size);
+}
+
+// Five steps: read the file to the SDRAM, check it, erase, write (the header goes last, so a cut
+// write leaves no valid header) and verify. With the rescue loader in the flash and in the image,
+// only the main firmware (from 128KiB on) is erased and written: the loader stays.
 void start_flash_update(const char *fn, unsigned fwsize, bool validate_superfw) {
-  // We read the file into SDRAM, apply the update from there.
   FIL fd;
   FRESULT res = f_open(&fd, fn, FA_READ);
-  if (res != FR_OK)
+  if (res != FR_OK) {
     spop.alert_msg = msgs[lang_id][MSG_FWUP_ERRRD];
-  else {
-    // Loading file...
-    spop.p.update.curr_state = FlashingLoading;
-    menu_render(1); menu_flip();
-    for (unsigned i = 0; i < fwsize; i += 4*1024) {
-      UINT rdbytes;
-      unsigned tord = fwsize >= i + 4*1024 ? 4*1024 : fwsize - i;
-      uint32_t tmp[1024];
-      if (FR_OK != f_read(&fd, tmp, tord, &rdbytes) || rdbytes != tord) {
-        spop.alert_msg = msgs[lang_id][MSG_FWUP_ERRRD];
-        if (i + tord > scratch_mem_size - XAREA_SIZE)
-          xarea_lost();
-        return;
-      }
-      // Copy (ensure aligned copy!)
-      dma_memcpy32(&sdr_state->scratch[i], tmp, 1024);
+    return;
+  }
+
+  // 1: read the file
+  fw_step(FlashingLoading, fwsize);
+  for (unsigned i = 0; i < fwsize; i += 4*1024) {
+    UINT rdbytes;
+    unsigned tord = fwsize >= i + 4*1024 ? 4*1024 : fwsize - i;
+    uint32_t tmp[1024];
+    if (FR_OK != f_read(&fd, tmp, tord, &rdbytes) || rdbytes != tord) {
+      f_close(&fd);
+      spop.alert_msg = msgs[lang_id][MSG_FWUP_ERRRD];
+      spop.p.update.curr_state = FlashingReady;
+      if (i + tord > scratch_mem_size - XAREA_SIZE)
+        xarea_lost();
+      return;
     }
-    spop.p.update.curr_state = FlashingChecking;
-    menu_render(1); menu_flip();
+    // Copy (ensure aligned copy!)
+    dma_memcpy32(&sdr_state->scratch[i], tmp, 1024);
+    fw_progress(i + tord);
+  }
+  f_close(&fd);
 
-    // Now proceed to validate the superfw if necessary.
-    if (validate_superfw && !validate_superfw_variant(sdr_state->scratch))
-      spop.alert_msg = msgs[lang_id][MSG_FWUP_BADFL];
-    else if (validate_superfw && !validate_superfw_checksum(sdr_state->scratch, fwsize))
-      spop.alert_msg = msgs[lang_id][MSG_FWUPD_BADCHK];
+  // What is written: the whole image, or the main firmware only (the rescue loader stays)
+  unsigned woff = 0, wsize = fwsize;
+  #ifdef RESCUE_LOADER
+  if (spop.p.update.rescue == RescueKeep) {
+    woff = RESCUE_MAIN_OFF;
+    wsize = spop.p.update.main_size;
+  }
+  #endif
+
+  // 2: check
+  fw_step(FlashingChecking, fwsize);
+  if (validate_superfw && !validate_superfw_variant(sdr_state->scratch))
+    spop.alert_msg = msgs[lang_id][MSG_FWUP_BADFL];
+  else if (validate_superfw && !fw_checksum(sdr_state->scratch, fwsize))
+    spop.alert_msg = msgs[lang_id][MSG_FWUPD_BADCHK];
+  #ifdef RESCUE_LOADER
+  else if (woff && (!check_superfw(&sdr_state->scratch[woff], NULL) ||
+                    !validate_superfw_variant(&sdr_state->scratch[woff])))
+    spop.alert_msg = msgs[lang_id][MSG_FWUP_BADHD];
+  #endif
+  else {
+    // 3: erase
+    bool erased_ok = true;
+    #ifdef SUPPORT_NORGAMES
+    if (flashinfo.blksize) {
+      const unsigned nsect = (wsize + flashinfo.blksize - 1) / flashinfo.blksize;
+      fw_step(FlashingErasing, nsect * flashinfo.blksize);
+      for (unsigned i = 0; i < nsect && erased_ok; i++) {
+        erased_ok = flash_erase_sector(ROM_FLASHFIRMW_ADDR + woff + i * flashinfo.blksize);
+        fw_progress((i + 1) * flashinfo.blksize);
+      }
+    }
+    else
+    #endif
+    {
+      fw_step(FlashingErasing, wsize);
+      erased_ok = flash_erase_chip();
+      fw_progress(wsize);
+    }
+
+    if (!erased_ok)
+      spop.alert_msg = msgs[lang_id][MSG_FWUP_ERRCL];
     else {
-      // Can start the flashing!
-      spop.p.update.curr_state = FlashingErasing;
-      menu_render(1); menu_flip();
+      // 4: write, the first 512 bytes (header) last
+      fw_step(FlashingWriting, wsize);
+      bool programmed_ok = true;
+      for (unsigned off = 512; off < wsize && programmed_ok; ) {
+        const unsigned n = MIN(wsize - off, 32*1024);
+        programmed_ok = fw_program(woff + off, n);
+        off += n;
+        fw_progress(off - 512);
+      }
+      if (programmed_ok)
+        programmed_ok = fw_program(woff, 512);
+      fw_progress(wsize);
 
-      bool erased_ok;
-      #ifdef SUPPORT_NORGAMES
-      if (flashinfo.blksize)
-        erased_ok = flash_erase_sectors(ROM_FLASHFIRMW_ADDR, flashinfo.blksize,
-                                        (fwsize + flashinfo.blksize - 1) / flashinfo.blksize);
-      else
-      #endif
-        erased_ok = flash_erase_chip();
-
-      if (!erased_ok)
-        spop.alert_msg = msgs[lang_id][MSG_FWUP_ERRCL];
+      if (!programmed_ok)
+        spop.alert_msg = msgs[lang_id][MSG_FWUP_ERRPG];
       else {
-        spop.p.update.curr_state = FlashingWriting;
-        menu_render(1); menu_flip();
-
-        bool programmed_ok;
-        #ifdef SUPPORT_NORGAMES
-        if (flashinfo.size && flashinfo.blksize && flashinfo.blkcount && flashinfo.blkwrite)
-          programmed_ok = flash_program_buffered(ROM_FLASHFIRMW_ADDR, sdr_state->scratch, fwsize, flashinfo.blkwrite);
-        else
-        #endif
-          programmed_ok = flash_program(ROM_FLASHFIRMW_ADDR, sdr_state->scratch, fwsize);
-
-        if (!programmed_ok)
-          spop.alert_msg = msgs[lang_id][MSG_FWUP_ERRPG];
+        // 5: verify
+        fw_step(FlashingVerifying, wsize);
+        bool verified = true;
+        for (unsigned off = 0; off < wsize && verified; ) {
+          const unsigned n = MIN(wsize - off, 64*1024);
+          verified = flash_verify(ROM_FLASHFIRMW_ADDR + woff + off, &sdr_state->scratch[woff + off], n);
+          off += n;
+          fw_progress(off);
+        }
+        if (!verified)
+          spop.alert_msg = msgs[lang_id][MSG_FWUP_ERRVR];
         else {
-          if (!flash_verify(ROM_FLASHFIRMW_ADDR, sdr_state->scratch, fwsize))
-            spop.alert_msg = msgs[lang_id][MSG_FWUP_ERRVR];
-          else {
-            // Done! Offer to boot the new firmware right away (default) or go back to the menu.
-            spop.qpop.message = msgs[lang_id][MSG_FWUPD_DONE];
-            spop.qpop.default_button = msgs[lang_id][MSG_BTN_REBOOT];
-            spop.qpop.confirm_button = msgs[lang_id][MSG_BTN_BACK];
-            spop.qpop.option = 0;
-            spop.qpop.callback = fw_reboot_cb;
-            spop.qpop.clear_popup_ok = false;
-          }
+          // Done! Offer to boot the new firmware right away (default) or go back to the menu.
+          spop.qpop.message = msgs[lang_id][MSG_FWUPD_DONE];
+          spop.qpop.default_button = msgs[lang_id][MSG_BTN_REBOOT];
+          spop.qpop.confirm_button = msgs[lang_id][MSG_BTN_BACK];
+          spop.qpop.option = 0;
+          spop.qpop.callback = fw_reboot_cb;
+          spop.qpop.clear_popup_ok = false;
         }
       }
     }
-    if (fwsize > scratch_mem_size - XAREA_SIZE)
-      xarea_lost();     // (the image reached the extra lists: load them again)
-    spop.pop_num = 0;
   }
+  if (fwsize > scratch_mem_size - XAREA_SIZE)
+    xarea_lost();     // (the image reached the extra lists: load them again)
+  spop.pop_num = 0;
 }
 
 SIZE_OPT static void keypress_popup_loadgba(unsigned newkeys) {
@@ -7513,6 +7711,17 @@ SIZE_OPT static void keypress_menu_tools(unsigned newkeys) {
 
       browser_reload();
     }
+    #ifdef RESCUE_LOADER
+    else if (smenu.tools.selector == ToolsRescue) {
+      // Rescue loader in the first flash sector?
+      const unsigned v = rescue_flash_version();
+      if (v) {
+        npf_snprintf(smenu.info.tstr, sizeof(smenu.info.tstr), msgs[lang_id][MSG_RESCUE_OK], v);
+        spop.alert_msg = smenu.info.tstr;
+      } else
+        spop.alert_msg = msgs[lang_id][MSG_RESCUE_NONE];
+    }
+    #endif
     #ifdef SUPPORT_NORGAMES
     else if (smenu.tools.selector == ToolsFlashClr) {
       void flash_clear_callback(bool confirm) {
@@ -7553,11 +7762,11 @@ SIZE_OPT static void keypress_menu_tools(unsigned newkeys) {
 // Info tab: left/right switch the info panel, A toggles the temporary flashing permission.
 SIZE_OPT static void keypress_menu_info(unsigned newkeys) {
   if (newkeys & KEY_BUTTRIGHT) {
-    smenu.info.selector = (smenu.info.selector + 1) % 4;
+    smenu.info.selector = (smenu.info.selector + 1) % INFO_PAGES;
     pane_dir = 1;
   }
   if (newkeys & KEY_BUTTLEFT) {
-    smenu.info.selector = (smenu.info.selector + 3) % 4;
+    smenu.info.selector = (smenu.info.selector + INFO_PAGES - 1) % INFO_PAGES;
     pane_dir = -1;
   }
   if (newkeys & KEY_BUTTA)

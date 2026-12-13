@@ -1,10 +1,10 @@
-> **Longge SC**（仓库 `longge-supercard`）：这是 SuperFW 的一个非官方中文增强分支（只针对 SuperChis），当前版本 **v0.58 (based on SuperFW 0.24)**。
-> 改了字体、菜单操作、主题和金手指匹配，加了水墨龙开机动画、可切换的 XMB 主界面、文本阅读器、看图、存档备份、截图、收藏等。
+> **Longge SC**（仓库 `longge-supercard`）：这是 SuperFW 的一个非官方中文增强分支（只针对 SuperChis），当前版本 **v0.59 (based on SuperFW 0.24)**。
+> 改了字体、菜单操作、主题和金手指匹配，加了水墨龙开机动画、可切换的 XMB 主界面、文本阅读器、看图、存档备份、截图、收藏，以及按住 L 开机的救砖引导等。
 > 功能说明见 [FORK.md](FORK.md)，每一版的改动见 [CHANGELOG.md](CHANGELOG.md)。
 > 许可见 [LICENSE](LICENSE)（GPL-3.0-or-later），第三方组件见 [THIRD_PARTY.md](THIRD_PARTY.md)。
 >
 > **免责声明**：本项目与上游作者、Supercard 及其他硬件厂商无关。刷写固件有风险，断电、选错或损坏的文件可能使卡带无法启动
-> （需要 NDS + 烧录卡才能恢复），请自行承担风险。软件按"原样"提供，不提供任何担保（GPL-3.0 第 15、16 条）。
+> （救砖引导也坏了时需要 NDS + 烧录卡才能恢复），请自行承担风险。软件按"原样"提供，不提供任何担保（GPL-3.0 第 15、16 条）。
 >
 > 下面是上游 SuperFW 原来的说明。
 
