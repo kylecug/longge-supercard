@@ -3566,9 +3566,10 @@ SIZE_OPT static void info_lines(unsigned page, char *l0, char *l1, char *l2) {
   char tmp2[32];
   switch (page) {
   case 0:
-    npf_snprintf(l0, 64, CUSTOM_NAME " v0.%u (%08lx)", (unsigned)CUSTOM_VERSION, gitver);
+    // Kept short: the first line shares its row with the page arrows
+    npf_snprintf(l0, 64, CUSTOM_NAME " v0.%u", (unsigned)CUSTOM_VERSION);
     npf_snprintf(l1, 64, "based on SuperFW %lu.%lu", vmaj, vmin);
-    npf_snprintf(l2, 64, "by davidgf, " FW_FLAVOUR " variant");
+    npf_snprintf(l2, 64, "by davidgf, git %08lx", gitver);
     break;
   case 1:
     npf_snprintf(l0, 64, "Flash info");

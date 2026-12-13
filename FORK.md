@@ -1,7 +1,7 @@
-# Longge：SuperFW 中文增强分支
+# Longge SC：SuperFW 中文增强分支
 
 这是 [davidgfnet/superfw](https://github.com/davidgfnet/superfw)（Supercard 的开源固件）的一个分支，
-基于上游 **v0.24**，本分支叫 **Longge**，版本号显示为 **v0.55 (based on SuperFW 0.24)**（前面是本分支自己的版本号，后面是基于的上游版本）。
+基于上游 **v0.24**，本分支叫 **Longge SC**（仓库 `longge-supercard`，开机 logo 上写的是 "longge."），版本号显示为 **v0.55 (based on SuperFW 0.24)**（前面是本分支自己的版本号，后面是基于的上游版本）。
 
 主要目标：中文使用更顺手（字体、菜单、金手指匹配），并把菜单操作整理得更统一。
 **目前只编译和使用 Supercard SuperChis 版本（`chis`）**，`sd` / `lite` 版本没有编译，也没有测试。
@@ -128,14 +128,14 @@
     攻略页顶部只占一行（文件名和进度），不显示 SuperFW 的 logo。
   - GBK 码表（约 47KB，压缩后 42KB）作为资源打包在固件里（`tools/gbk-table.py` 生成），用到时解压到卡带内存。
 - **刷机完成**后弹出"重启 / 返回"，默认在"重启"上，直接从闪存启动新固件。
-- **开机画面**是 Longge 水墨龙游进来的动画，下面是 "longge." 和版本号（任意键跳过）。
+- **开机画面**是 Longge SC 的水墨龙游进来的动画，下面是 "longge." 和版本号（任意键跳过）。
 - **字库补充了常用标点和符号**（12px 和 10px）：「」『』【】〜、“”‘’、……、——、※、～ 和全角字母、①～⑳、⑴…、
   ←↑→↓、制表符（┏━┓ 等）、■□▲△○●、★☆、♀♂、♠♥♪、罗马数字 Ⅰ～Ⅻ。原来这些字显示成缺字符号。
   用 `res/fonts/addglyphs.py` 从 Fusion Pixel 等宽 BDF 追加到现有字库后面，原有字形一个字节都没变。
 - 为了腾出 EWRAM，游戏内菜单程序在固件里压缩存放（48KB → 约 31KB），启动游戏时再解压。
 - **操作音效**：界面页里选"静音 / 柔和 / 复古 / 清脆"，默认静音。移动、确认、返回、切换分页各有不同的短音；
   运行游戏前会自动关掉声音。
-- 信息页显示 `Longge v0.55`、`based on SuperFW 0.24`。名字和版本号在 `Makefile` 的 `CUSTOM_NAME` 和 `CUSTOM_VERSION`（`make bump-version` 加一），只用于显示，不影响固件更新的版本判断。
+- 信息页显示 `Longge SC v0.55`、`based on SuperFW 0.24`、`by davidgf, git <提交号>`。名字和版本号在 `Makefile` 的 `CUSTOM_NAME` 和 `CUSTOM_VERSION`（`make bump-version` 加一），只用于显示，不影响固件更新的版本判断。
 
 ### 字体
 
@@ -237,7 +237,7 @@ make BOARD=chis COMPRESSION_RATIO=10
 - 软件按"原样"提供，不提供任何明示或暗示的担保，作者不对使用它造成的任何损失负责（GPL-3.0 第 15、16 条）。
 - 本项目不提供、也不鼓励获取受版权保护的游戏 ROM。
 - 发布包里的汉化金手指、内置的模拟器，其授权情况见 [THIRD_PARTY.md](THIRD_PARTY.md)（其中有几项我**没能确认**许可）。
-  如果你是原作者并且不希望被收录，请到 [Issues](https://github.com/kylecug/superfw/issues) 告诉我，我会处理。
+  如果你是原作者并且不希望被收录，请到 [Issues](https://github.com/kylecug/longge-supercard/issues) 告诉我，我会处理。
 
 ## 许可与致谢
 

@@ -56,7 +56,7 @@ firmware and the release packages, its license, and how far that was verified.
 说明：
 - GitHub 没有识别出这些仓库的许可，**不等于没有许可**，也可能是许可写在源码文件里。我没有逐个检查源码。
 - 它们作为独立的 GBA 程序（压缩后放在固件的资源区）分发，不是编译进 SuperFW 代码里的，SuperFW 只是把它们加载运行。
-- 如果你是这些模拟器的作者，认为这样分发不合适，请到 <https://github.com/kylecug/superfw/issues> 告诉我，我会处理；也可以直接联系上游。
+- 如果你是这些模拟器的作者，认为这样分发不合适，请到 <https://github.com/kylecug/longge-supercard/issues> 告诉我，我会处理；也可以直接联系上游。
 
 ## 汉化金手指（只在 Release 的压缩包里，不在源码仓库里）
 
@@ -65,10 +65,10 @@ firmware and the release packages, its license, and how far that was verified.
 | `superfw-cheats-zh-*.zip` 里的 2477 个 `.cht` 文件 | 用 `tools/acl2cht.py` 从 [open_agb_firm](https://github.com/profi200/open_agb_firm) 的金手指合集 `gba.acl` 转换而来 | **未确认**：open_agb_firm 仓库本身是 GPL-3.0，但这份金手指数据是社区收集整理的，原作者和各自的授权我无法核实 |
 
 - 本分支只做了格式转换，权利归金手指原作者和整理者所有。
-- 如果你是这些金手指的作者，不希望被收录，请到 <https://github.com/kylecug/superfw/issues> 告诉我，我会从发布包里移除。
+- 如果你是这些金手指的作者，不希望被收录，请到 <https://github.com/kylecug/longge-supercard/issues> 告诉我，我会从发布包里移除。
 - 想完全避开这个问题的话，可以使用不带金手指的固件包：只下载 `superfw-chis.fw`，金手指自己准备（官方库：<https://github.com/davidgfnet/superfw-cheats>，上游没有声明它的许可）。
 
 ## 源码
 
-固件的完整源码就是这个仓库：<https://github.com/kylecug/superfw>。每个 Release 对应的源码是同名 tag
+固件的完整源码就是这个仓库：<https://github.com/kylecug/longge-supercard>。每个 Release 对应的源码是同名 tag
 （例如 `v0.22-long10`）。按 GPL-3.0，你有权获得并修改、再分发它，条件见 [LICENSE](LICENSE)。
