@@ -616,8 +616,17 @@ SIZE_OPT static void tools_open_ndsinfo(void) {
   xl_open(XL_NDSINFO);
   xl.total = 0;
   xl.foot[0] = 0;
-  if (!nds_info.valid)
+  if (!nds_info.valid) {
+    // What was at the handoff address at boot, and how much of the launcher's test blocks
+    // was still there: tells a block never written from one lost or overwritten on the way.
+    char row[64];
+    xe_put(&XA->xl[xl.total++], ICON_INFO, msgs[lang_id][MSG_NDS_NONE], 0, NULL, 0);
+    npf_snprintf(row, sizeof(row), "%08x %08x/%08x %u %u %u", (unsigned)nds_info.d_magic,
+                 (unsigned)nds_info.d_sum, (unsigned)nds_info.d_calc,
+                 nds_info.d_can[0], nds_info.d_can[1], nds_info.d_can[2]);
+    xe_put(&XA->xl[xl.total++], ICON_INFO, row, 0, NULL, 0);
     return;
+  }
   const char (*rows)[48] = ((t_lg_handoff*)LGH_ADDR)->rows[lang_codes[lang_id] == 0x687a ? 1 : 0];
   // (the rows of the list are in the lower SDRAM: they are written with the SD interface off too)
   set_supercard_mode(MAPPED_SDRAM, true, false);

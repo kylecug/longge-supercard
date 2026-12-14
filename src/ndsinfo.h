@@ -13,6 +13,9 @@ typedef struct {
   uint32_t ts;              // NDS clock at the switch (seconds since 2000)
   uint32_t pre_secs;        // Seconds from the switch to the V-blank counter start (estimated)
   unsigned base_frame;      // frame_count when the counter started
+  // What was found at boot, for the NDS info page when no good block came (debugging aid)
+  uint32_t d_magic, d_sum, d_calc;
+  uint16_t d_can[3];        // Halfwords of each test block still as written (0: no tag)
 } t_nds_info;
 
 extern t_nds_info nds_info;

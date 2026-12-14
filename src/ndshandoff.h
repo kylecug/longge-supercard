@@ -59,4 +59,17 @@ static inline uint32_t lgh_checksum(const volatile uint32_t *w, unsigned words) 
   return x;
 }
 
+// Test blocks the launcher writes next to the handoff, so the firmware can tell what became of
+// the SDRAM across the switch (debugging aid). Each block: LGH_CANARY_HW halfwords, the first the
+// tag, the second the seed, the rest lgh_canary(i, seed). The firmware clears the tags once read.
+#define LGH_CANARY_TAG   0x4C43u
+#define LGH_CANARY_HW    256
+#define LGH_CANARY_A     0x09DFF600u     // Right after the handoff block
+#define LGH_CANARY_B     0x08400000u     // Low SDRAM (not used while booting)
+#define LGH_CANARY_C     0x09BFF000u     // High scratch, below the user patch database
+
+static inline uint16_t lgh_canary(unsigned i, unsigned seed) {
+  return (uint16_t)(i * 0x9E37u + seed * 0x3B1u + (i >> 3));
+}
+
 #endif

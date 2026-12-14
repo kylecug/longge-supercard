@@ -17,10 +17,25 @@ t_nds_info nds_info __attribute__((section(".ewram")));
 
 SIZE_OPT void nds_handoff_read(void) {
   volatile t_lg_handoff *h = (volatile t_lg_handoff*)LGH_ADDR;
+  // The launcher's test blocks: how much of each is still as written (then they are cleared)
+  static const uint32_t canaries[3] = { LGH_CANARY_A, LGH_CANARY_B, LGH_CANARY_C };
+  for (unsigned b = 0; b < 3; b++) {
+    volatile uint16_t *c = (volatile uint16_t*)canaries[b];
+    unsigned good = 0;
+    if (c[0] == LGH_CANARY_TAG) {
+      for (unsigned i = 2; i < LGH_CANARY_HW; i++)
+        good += c[i] == lgh_canary(i, c[1]);
+      c[0] = 0;
+    }
+    nds_info.d_can[b] = good;
+  }
+  nds_info.d_magic = h->magic;
+  nds_info.d_sum = h->checksum;
+  nds_info.d_calc = lgh_checksum((volatile uint32_t*)h, sizeof(t_lg_handoff) / 4);
   if (h->magic != LGH_MAGIC)
     return;
   const bool ok = h->version == LGH_VERSION && h->size == sizeof(t_lg_handoff) &&
-                  h->checksum == lgh_checksum((volatile uint32_t*)h, sizeof(t_lg_handoff) / 4);
+                  h->checksum == nds_info.d_calc;
   h->magic = 0;     // Read once: a reboot or the next power on doesn't see it again
   if (!ok)
     return;
