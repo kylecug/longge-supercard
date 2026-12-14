@@ -246,6 +246,8 @@ en_strings = [
   "MSG_FMGR_BACKUPS": "Save backups",
   "MSG_TOOLS_STATS": "Play time ranking",
   "MSG_TOOLS_SAVBAK": "Save backups",
+  "MSG_TOOLS_NDSINFO": "NDS info",
+  "MSG_NDS_NONE": "Not started from an NDS",
   "MSG_COVERS_EMPTY": "There is nothing in this list",
   "MSG_UIS_LAYOUT": "Main page",
   "MSG_LAYOUT_0": "Classic",

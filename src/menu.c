@@ -43,6 +43,7 @@
 #include "flash.h"
 #include "sha256.h"
 #include "supercard_driver.h"
+#include "ndsinfo.h"
 
 #include "res/icons.h"
 
@@ -322,6 +323,7 @@ static struct {
 enum {
   ToolsPlayStats = 0,
   ToolsSaveBak,
+  ToolsNdsInfo,     // What the NDS launcher passed at boot
   ToolsSDRAMTest,
   ToolsSRAMTest,
   ToolsBatteryTest,
@@ -1205,7 +1207,8 @@ static void prepare_gba_settings(t_load_gba_lcfg *data, bool uses_dsaving, uint3
     data->sram_save_type = autosave_default && !game_no_save ? SaveReboot : SaveDisable;
   }
 
-  data->rtcval = rtcts;
+  // Booted from the NDS launcher: the game clock starts at the NDS time (still editable here).
+  data->rtcval = nds_info.time_ok ? nds_time_now() : rtcts;
 }
 
 
@@ -3823,6 +3826,8 @@ static unsigned tools_msg(unsigned i) {
   if (i > ToolsRescue)
     i--;
   #endif
+  if (i == ToolsNdsInfo)
+    return MSG_TOOLS_NDSINFO;
   return i == ToolsPlayStats ? MSG_TOOLS_STATS : i == ToolsSaveBak ? MSG_TOOLS_SAVBAK :
          MSG_TOOLS0_SDRAM + i - ToolsSDRAMTest;
 }
@@ -7876,6 +7881,8 @@ SIZE_OPT static void keypress_menu_tools(unsigned newkeys) {
       tools_open_stats();
     else if (smenu.tools.selector == ToolsSaveBak)
       tools_open_bakgames();
+    else if (smenu.tools.selector == ToolsNdsInfo)
+      tools_open_ndsinfo();
     if (smenu.tools.selector == ToolsSDRAMTest) {
       // Performs a test on the SRAM/SDRAM, ensure they are fine.
       set_supercard_mode(MAPPED_SDRAM, true, false);

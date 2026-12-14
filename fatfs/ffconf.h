@@ -239,7 +239,11 @@
 /  Note that enabling exFAT discards ANSI C (C89) compatibility. */
 
 
+#ifdef FF_USE_GETFATTIME
+#define FF_FS_NORTC		0	/* Longge SC main firmware: get_fattime() in src/ndsinfo.c */
+#else
 #define FF_FS_NORTC		1
+#endif
 #define FF_NORTC_MON	1
 #define FF_NORTC_MDAY	1
 #define FF_NORTC_YEAR	2024

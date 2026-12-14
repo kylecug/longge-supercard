@@ -3,7 +3,7 @@ VERSION_WORD := 0x00000018
 # Fork name and revision, shown after the upstream version (upstream 0.24 -> "0.24 Long v52"). Display only.
 CUSTOM_NAME := Longge SC
 # Shown as v0.55 and so on; "make bump-version" adds one (done for every release of this fork)
-CUSTOM_VERSION ?= 62
+CUSTOM_VERSION ?= 63
 # Languages built in (English + these): the others cost ~35KB of EWRAM. Use SFW_LANGS= (empty) for all of them.
 SFW_LANGS ?= zh
 export SFW_LANGS
@@ -99,7 +99,7 @@ endif
 CFLAGS=-O2 -ggdb \
        $(BASEFLAGS) $(PAYLOADFLAGS) \
        -DFW_MAX_SIZE_KB=$(MAXFSIZE) -DFW_FLAVOUR="\"$(FWFLAVOUR)\"" \
-       -DSC_FAST_ROM_MIRROR="use_fast_mirror()" \
+       -DSC_FAST_ROM_MIRROR="use_fast_mirror()" -DFF_USE_GETFATTIME \
        -DSD_PREERASE_BLOCKS_WRITE \
        -DVERSION_WORD="$(VERSION_WORD)" \
        -DVERSION_SLUG_WORD="0x$(VERSION_SLUG_WORD)" \
@@ -166,6 +166,7 @@ MENUFILES=src/ingame.S \
 
 INFILES=src/gba_ewram_crt0.S \
         src/main.c \
+        src/ndsinfo.c \
         src/log.c \
         src/cimpl.c \
         src/settings.c \

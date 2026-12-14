@@ -348,6 +348,8 @@
     "MSG_FMGR_BACKUPS": "存档备份",
     "MSG_TOOLS_STATS": "游戏时长排行",
     "MSG_TOOLS_SAVBAK": "存档备份",
+    "MSG_TOOLS_NDSINFO": "NDS 信息",
+    "MSG_NDS_NONE": "这次不是从 NDS 启动的（要用 Longge DS 启动）",
     "MSG_COVERS_EMPTY": "这个列表是空的",
     "MSG_UIS_LAYOUT": "主界面",
     "MSG_LAYOUT_0": "经典",

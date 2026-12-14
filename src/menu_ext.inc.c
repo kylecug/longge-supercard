@@ -13,7 +13,7 @@ static unsigned fav_cnt;
 static struct { int selector, seloff; } favm;
 
 // Full page list state
-enum { XL_STATS, XL_BAKGAMES, XL_BACKUPS };
+enum { XL_STATS, XL_BAKGAMES, XL_BACKUPS, XL_NDSINFO };
 static struct {
   uint8_t kind;
   uint8_t back_tab;               // Tab B goes back to
@@ -536,13 +536,17 @@ static void xl_row(volatile uint8_t *frame, int idx, int top, bool sel, bool ins
 static const char *xl_title(void) {
   if (xl.kind == XL_BACKUPS)
     return file_basename(xl.templ);
-  return msgs[lang_id][xl.kind == XL_STATS ? MSG_TOOLS_STATS : MSG_TOOLS_SAVBAK];
+  return msgs[lang_id][xl.kind == XL_STATS ? MSG_TOOLS_STATS : xl.kind == XL_NDSINFO ? MSG_TOOLS_NDSINFO :
+                       MSG_TOOLS_SAVBAK];
 }
 
 void render_xlist(volatile uint8_t *frame) {
-  if (!xl.total)
-    draw_empty_state(frame, msgs[lang_id][xl.kind == XL_STATS ? MSG_STATS_EMPTY : MSG_BAK_NOGAMES], "");
-  else
+  if (!xl.total) {
+    if (xl.kind == XL_NDSINFO)
+      draw_empty_state(frame, msgs[lang_id][MSG_NDS_NONE], "");
+    else
+      draw_empty_state(frame, msgs[lang_id][xl.kind == XL_STATS ? MSG_STATS_EMPTY : MSG_BAK_NOGAMES], "");
+  } else
     render_list(frame, MENUTAB_XLIST, xl.selector, xl.seloff, xl.total, xl_row);
   render_footer_text(frame, xl.foot);
 }
@@ -571,7 +575,7 @@ static void keypress_menu_xlist(unsigned newkeys) {
       char templ[MAX_FN_LEN];
       strcpy(templ, e->path);
       bak_open(templ, true);
-    } else if (e->aux) {
+    } else if (e->aux) {    // (a backup: the NDS info rows have none)
       void bak_restore_cb(bool confirm) {
         if (confirm)
           bak_restore(XA->xl[xl.selector].aux);
@@ -603,6 +607,37 @@ static void keypress_menu_xlist(unsigned newkeys) {
 static void tools_open_stats(void) {
   xl_open(XL_STATS);
   stats_build();
+}
+
+// ---- NDS info: what the NDS launcher passed at this boot -------------------------------------
+// The rows come from the launcher, written in English and Chinese: they stay in the SDRAM (see
+// ndshandoff.h).
+SIZE_OPT static void tools_open_ndsinfo(void) {
+  xl_open(XL_NDSINFO);
+  xl.total = 0;
+  xl.foot[0] = 0;
+  if (!nds_info.valid)
+    return;
+  const char (*rows)[48] = ((t_lg_handoff*)LGH_ADDR)->rows[lang_codes[lang_id] == 0x687a ? 1 : 0];
+  // (the rows of the list are in the lower SDRAM: they are written with the SD interface off too)
+  set_supercard_mode(MAPPED_SDRAM, true, false);
+  for (unsigned i = 0; i < LGH_ROWS; i++) {
+    uint32_t v32[(48 + 32) / 4];      // (room for the clock)
+    for (unsigned j = 0; j < 48 / 4; j++)
+      v32[j] = ((volatile uint32_t*)rows[i])[j];
+    char *row = (char*)v32;
+    row[47] = 0;
+    const unsigned l = strlen(row);
+    if (l >= 2 && row[l - 2] == '@' && row[l - 1] == 'T') {
+      t_dec_date d;
+      timestamp2date(nds_time_now(), &d);
+      npf_snprintf(&row[l - 2], 32, "%d-%02d-%02d %02d:%02d:%02d",
+                   d.year + 2000, d.month, d.day, d.hour, d.min, d.sec);
+    }
+    if (row[0])
+      xe_put(&XA->xl[xl.total++], ICON_INFO, row, 0, NULL, 0);
+  }
+  set_supercard_mode(MAPPED_SDRAM, true, true);
 }
 
 static void tools_open_bakgames(void) {

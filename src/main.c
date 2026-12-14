@@ -29,6 +29,7 @@
 #include "fatfs/ff.h"
 #include "flash.h"
 #include "compiler.h"
+#include "ndsinfo.h"
 
 // Global variables
 FATFS sdfs;          // FatFS mounted filesystem
@@ -446,6 +447,7 @@ SIZE_OPT static int main_gba() {
   // The logo animation (its frames are in the SDRAM assets). The SD interface must be off while
   // reading them: with it on, the upper 16MiB (where the assets live) reads back its registers.
   set_supercard_mode(MAPPED_SDRAM, true, false);
+  nds_handoff_read();     // What the NDS launcher passed (when it booted us), read once
   boot_logo_anim(false);
   set_supercard_mode(MAPPED_SDRAM, true, true);
   use_defaults |= defaults_key_held();
@@ -484,6 +486,7 @@ SIZE_OPT static int main_gba() {
   REG_IE = 0x0001;
   REG_IME = 1;
   set_irq_enable(true);
+  nds_handoff_irq_ready();
 
   // Initialize menu, start displaying some UI to the user.
   menu_init(sram_tres);
