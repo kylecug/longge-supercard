@@ -5186,12 +5186,13 @@ static unsigned txt_list_len(void) {
   return tmenu.view == 1 ? (unsigned)MAX(0, txt_nchap) : 1 + txt_marks.cnt;
 }
 
+// Set by render_text_popup: the page under the menu window was drawn again this frame.
+static bool txt_menu_redraw;
+
 static void render_txt_menu(volatile uint8_t *frame) {
   int mx, my, mw, mh;
   unsigned rows;
   txt_menu_rect(&mx, &my, &mw, &mh, &rows);
-  txt_round(frame, mx, my, mw, mh, c_bar);
-  txt_round(frame, mx + 2, my + 2, mw - 4, mh - 4, c_bg);
   char tmp[TXT_LINE_MAX];
 
   // The selection bar glides to the selected row, the lists scroll smoothly
@@ -5200,15 +5201,49 @@ static void render_txt_menu(volatile uint8_t *frame) {
   const int selc = glide(&g_sel, key, (tmenu.view ? tmenu.lsel : tmenu.sel) * rh);
   const int scrc = glide(&g_scr, key, tmenu.view ? tmenu.lscr * rh : 0);
   const unsigned base = scrc / rh, frac = scrc % rh;
-  txc0 = top;
-  txc1 = top + rows * rh;
-  txt_round(frame, mx + 4, top + selc - scrc, mw - 8, rh, c_hi);
+  const int bar = top + selc - scrc;
+
+  // Each frame buffer remembers the window it shows. When only the selection bar moved, just the
+  // band between its old and new place is drawn again: drawing every row of text each frame
+  // made the bar glide at half the main menu's frame rate.
+  static struct { uint32_t sig; int bar; } shown[2];
+  uint32_t sig = (uint32_t)key * 2654435761U;
+  const uint32_t parts[] = {
+    (uint32_t)scrc, (uint32_t)mx | (uint32_t)my << 8 | (uint32_t)mw << 16 | (uint32_t)mh << 24,
+    tmenu.pct, txt_auto, txt_full, txt_space, txt_theme, lang_id, txt_marks.cnt, (uint32_t)txt_nchap,
+    (uint32_t)c_bg | (uint32_t)c_bar << 8 | (uint32_t)c_txt << 16 | (uint32_t)c_hi << 24,
+  };
+  for (unsigned i = 0; i < sizeof(parts) / sizeof(parts[0]); i++)
+    sig = (sig ^ parts[i]) * 16777619U;
+  sig |= 1;                                        // (0: nothing shown)
+  int d0 = top, d1 = top + (int)rows * rh;         // The band drawn
+  if (!txt_menu_redraw && shown[framen].sig == sig) {
+    if (shown[framen].bar == bar)
+      return;                                      // (this frame buffer shows it already)
+    d0 = MAX(d0, MIN(bar, shown[framen].bar));
+    d1 = MIN(d1, MAX(bar, shown[framen].bar) + rh);
+  }
+  shown[framen].sig = sig;
+  shown[framen].bar = bar;
+
+  const bool partial = d0 != top || d1 != top + (int)rows * rh;
+  if (partial) {
+    txc0 = d0;
+    txc1 = d1;
+  }
+  txt_round(frame, mx, my, mw, mh, c_bar);
+  txt_round(frame, mx + 2, my + 2, mw - 4, mh - 4, c_bg);
+  txc0 = d0;
+  txc1 = d1;
+  txt_round(frame, mx + 4, bar, mw - 8, rh, c_hi);
 
   for (unsigned i = 0; i <= rows; i++) {
     const int ry = top + i * rh - (int)frac;       // Top of the row
     const unsigned idx = base + i;
     if (tmenu.view ? idx >= txt_list_len() : idx >= TmCNT)
       break;
+    if (ry + rh <= d0 || ry >= d1)
+      continue;                                    // (outside the band drawn)
     const int ly = ry - (16 - rh) / 2;             // Text cell top
     char val[32];
     if (tmenu.view == 0) {
@@ -6132,7 +6167,9 @@ static void render_text_popup(volatile uint8_t *frame) {
   cv_buf[framen].pct = pct;
 
   // The text
+  txt_menu_redraw = full;
   if (cv_buf[framen].gen != cv.gen || cv_buf[framen].y != y) {
+    txt_menu_redraw = true;
     cv_show(frame, y);
     cv_buf[framen].gen = cv.gen;
     cv_buf[framen].y = y;
@@ -8458,6 +8495,11 @@ SIZE_OPT void menu_open_launch_path(void) {
   char *p = (char*)v32;
   p[255] = 0;
   FILINFO info;
-  if (p[0] == '/' && f_stat(p, &info) == FR_OK && !(info.fattrib & AM_DIR))
+  if (p[0] == '/' && f_stat(p, &info) == FR_OK && !(info.fattrib & AM_DIR)) {
     browser_open(p, info.fsize);
+    // The game was picked on the NDS: start it with its usual settings, as A
+    // on the load window would (a question, such as no patches, stays up).
+    if (spop.pop_num == POPUP_GBA_LOAD && spop.submenu == GbaLoadPopInfo && !spop.alert_msg)
+      keypress_popup_loadgba(KEY_BUTTA);
+  }
 }
