@@ -26,6 +26,7 @@
 #include "patchengine.h"
 #include "settings.h"
 #include "ingame.h"
+#include "ndsinfo.h"
 #include "fonts/font_render.h"
 #include "supercard_driver.h"
 #include "fatfs/ff.h"
@@ -155,6 +156,7 @@ SIZE_OPT void load_ingame_menu(
   igm->menu_has_rtc_support = rtc_patches;    // Using RTC patches
   igm->savefile_backups = backup_sram_default;// Backup count
   igm->sleep_frames = ui_saver == 1 ? 60 * 60 : ui_saver == 2 ? 300 * 60 : ~0U;   // Auto sleep
+  igm->clock_ts = nds_info.time_ok ? nds_time_now() : 0;   // File dates in the game (NDS clock)
   for (unsigned i = 0; i < sizeof(igm->menu_palette) / sizeof(igm->menu_palette[0]); i++)
     igm->menu_palette[i] = MEM_PALETTE[ING_PALETTE_BASE + i];
 

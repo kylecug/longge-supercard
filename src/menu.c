@@ -1624,7 +1624,7 @@ static struct {
   unsigned gen;          // Changes whenever the canvas starts anew
   uint32_t off[CV_NOFF]; // Start of line k at off[k % CV_NOFF], for k in [k0, k1]
 } cv __attribute__((section(".ewram")));
-static struct { unsigned gen, pct; int y; uint32_t bars; } cv_buf[2] __attribute__((section(".ewram")));   // What each frame buffer shows
+static struct { unsigned gen, pct; int y; uint32_t bars, menu; } cv_buf[2] __attribute__((section(".ewram")));   // What each frame buffer shows
 
 
 // Bookmarks of the current file
@@ -1805,9 +1805,9 @@ SIZE_OPT static void text_open(const char *fn) {
   txt.enc = enc;
   txt.len = len;
   txt_src.len = len;
-  insert_recent_flush(fn, FLAG_RECENT_SD);     // (it shows up in the recent tab too)
-  // Back where it was left the last time
-  unsigned pos = txt_pos_load(fn);
+  insert_recent_flush(txt.path, FLAG_RECENT_SD);   // (it shows up in the recent tab too)
+  // Back where it was left the last time (txt.path: fn may be in the recent list, which just moved)
+  unsigned pos = txt_pos_load(txt.path);
   txt_cfg_boot();
   txt_mem(true);
   txt.start = (enc == TxtUTF8 && len >= 3 && TXT_BUF[0] == 0xEF && TXT_BUF[1] == 0xBB && TXT_BUF[2] == 0xBF) ? 3 : 0;
@@ -2768,14 +2768,37 @@ SIZE_OPT static void draw_empty_state(volatile uint8_t *frame, const char *line1
   draw_central_text_ovf(line2, frame, cx, 94, SCREEN_WIDTH - 24);
 }
 
-// Bottom bar: the key hints, starting at the left.
-static void render_footer_text(volatile uint8_t *frame, const char *hint) {
+// Minute of the clock in the bottom bar (~0: not drawn), menu_background() redraws when it changes
+static unsigned footer_clock_min = ~0U;
+
+// Bottom bar: the key hints, starting at the left, and the clock (NDS time) on the right. When the
+// hints don't fit next to the clock, only the START part stays (cut short if still too long).
+SIZE_OPT static void render_footer_text(volatile uint8_t *frame, const char *hint) {
   if (tilemode && tl_cur_layer() == TL_PAGE) {
     tl_grad(0, SCREEN_WIDTH, LIST_FOOTER_Y, LIST_FOOTER_Y + 1, TL_NIB_EDGE, 1);
     tl_grad(0, SCREEN_WIDTH, LIST_FOOTER_Y + 1, LIST_FOOTER_Y + LIST_FOOTER_H, TL_NIB_GLOSS, 4);
   } else
     fill_rect(frame, 0, LIST_FOOTER_Y, SCREEN_WIDTH, LIST_FOOTER_H, FG_COLOR);
-  draw_text_ovf(hint, frame, 4, LIST_FOOTER_TXT_Y, SCREEN_WIDTH - 8);
+  unsigned room = SCREEN_WIDTH - 8;
+  if (nds_info.time_ok) {
+    const uint32_t now = nds_time_now();
+    t_dec_date d;
+    char tm[8];
+    footer_clock_min = now / 60;
+    timestamp2date(now, &d);
+    npf_snprintf(tm, sizeof(tm), "%02u:%02u", d.hour, d.min);
+    const unsigned tw = font_width(tm);
+    draw_text_ovf(tm, frame, SCREEN_WIDTH - 4 - tw, LIST_FOOTER_TXT_Y, tw);
+    room -= tw + 8;
+    if (font_width(hint) > room) {
+      for (const char *s = hint; *s; s++)
+        if (s[0] == 'S' && s[1] == 'T' && s[2] == 'A' && s[3] == 'R' && s[4] == 'T') {
+          hint = s;
+          break;
+        }
+    }
+  }
+  draw_text_ovf(hint, frame, 4, LIST_FOOTER_TXT_Y, room);
 }
 
 static void render_list_footer(volatile uint8_t *frame, unsigned hint_msg) {
@@ -4408,6 +4431,11 @@ static bool xmb_background_work(void);
 bool menu_background(void) {
   if (img_background() || xmb_background_work())
     return true;
+  // The clock in the bottom bar moved on to the next minute
+  if (footer_clock_min != ~0U && nds_time_now() / 60 != footer_clock_min) {
+    footer_clock_min = ~0U;
+    return true;
+  }
   // Text reader auto page turn
   if (spop.pop_num == POPUP_TEXT && txt_auto && !tmenu.open && !spop.alert_msg &&
       frame_count - txt_autot >= txt_auto_s[txt_auto] * 60U) {
@@ -6065,7 +6093,17 @@ static void render_text_popup(volatile uint8_t *frame) {
   const uint8_t hint = tmenu.open && tmenu.view == 2;
   const unsigned pct = txt_pct(txt.top);
   const uint32_t bars = 1 + (hint | (cv.gen << 1));
-  const bool full = cv_buf[framen].bars != bars;
+  // The reader's menu window: while it stays open where it is, the page around it is still on
+  // this frame buffer and only the window is drawn again (a whole page each frame was too slow
+  // for the selection bar to glide smoothly). It opening, moving or closing redraws it all.
+  uint32_t menu = 0;
+  if (tmenu.open) {
+    int mx, my, mw, mh;
+    unsigned mrows;
+    txt_menu_rect(&mx, &my, &mw, &mh, &mrows);
+    menu = (uint32_t)mx | (uint32_t)my << 8 | (uint32_t)mw << 16 | (uint32_t)mh << 24;   // (mw > 0)
+  }
+  const bool full = cv_buf[framen].bars != bars || cv_buf[framen].menu != menu;
   if (full) {
     dma_memset16(&frame[0], dup8(c_bg), SCREEN_WIDTH * SCREEN_HEIGHT / 2);
     cv_buf[framen].gen = 0;
@@ -6090,6 +6128,7 @@ static void render_text_popup(volatile uint8_t *frame) {
     }
   }
   cv_buf[framen].bars = bars;
+  cv_buf[framen].menu = menu;
   cv_buf[framen].pct = pct;
 
   // The text
@@ -6100,7 +6139,7 @@ static void render_text_popup(volatile uint8_t *frame) {
   }
 
   // Things drawn on top of the page: this frame buffer has to be drawn again afterwards
-  if (tmenu.open || toast_msg || spop.alert_msg || spop.qpop.message)
+  if (toast_msg || spop.alert_msg || spop.qpop.message)
     cv_buf[framen].bars = 0;
   if (tmenu.open)
     render_txt_menu(frame);
@@ -7592,10 +7631,14 @@ static void keypress_menu_recent(unsigned newkeys) {
       #endif
       {
         // stat() the file since we need the size, and validate that it exists!
+        // (a copy of the path: opening a file moves it to the top of this very list, e->fpath
+        // then holds another entry. The reader looked its place up with that one: page one.)
+        char fpath[MAX_FN_LEN];
+        strbcpy(fpath, e->fpath, sizeof(fpath));
         FILINFO info;
-        FRESULT res = f_stat(e->fpath, &info);
+        FRESULT res = f_stat(fpath, &info);
         if (res == FR_OK)
-          browser_open(e->fpath, info.fsize);
+          browser_open(fpath, info.fsize);
         else
           spop.alert_msg = msgs[lang_id][MSG_ERR_READ];
       }
@@ -8400,3 +8443,21 @@ uint16_t get_keypress() {
   return mkeys;
 }
 
+
+// The game picked on the NDS (Longge DS): its load window opens at once, as if A had been
+// pressed on it in the browser (A starts it with the usual settings, B goes back to the menu).
+SIZE_OPT void menu_open_launch_path(void) {
+  if (!nds_info.valid)
+    return;
+  uint32_t v32[256 / 4];
+  // (the handoff block stays in the SDRAM: read with the SD interface off, see tools_open_ndsinfo)
+  set_supercard_mode(MAPPED_SDRAM, true, false);
+  for (unsigned i = 0; i < 256 / 4; i++)
+    v32[i] = ((volatile uint32_t*)((t_lg_handoff*)LGH_ADDR)->launch_path)[i];
+  set_supercard_mode(MAPPED_SDRAM, true, true);
+  char *p = (char*)v32;
+  p[255] = 0;
+  FILINFO info;
+  if (p[0] == '/' && f_stat(p, &info) == FR_OK && !(info.fattrib & AM_DIR))
+    browser_open(p, info.fsize);
+}

@@ -59,6 +59,7 @@ typedef struct {
   uint16_t menu_palette[8];            // Palette colors for the menu
   uint32_t savefile_backups;           // Backup count
   uint32_t sleep_frames;               // Auto sleep: V-blanks without a key down (~0: never)
+  uint32_t clock_ts;                   // NDS clock when the game started (seconds since 2000), 0: none
   char savefile_pattern[256];          // File name (without the .sav) pattern
   char statefile_pattern[256];         // File name (without the .X.state) pattern
   char guide_file[256];                // Text guide: the ROM path with a .txt extension

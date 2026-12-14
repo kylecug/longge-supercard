@@ -490,6 +490,7 @@ SIZE_OPT static int main_gba() {
 
   // Initialize menu, start displaying some UI to the user.
   menu_init(sram_tres);
+  menu_open_launch_path();
 
   menu_render(1);
   menu_flip();

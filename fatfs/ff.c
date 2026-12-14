@@ -20,6 +20,9 @@
 
 
 #include <string.h>
+/* Longge SC: FatFs is built for size (the main firmware is short of EWRAM; the time goes to the
+   SD card transfers, not to this code) */
+#pragma GCC optimize("Os")
 #include "ff.h"			/* Declarations of FatFs API */
 #include "diskio.h"		/* Declarations of device I/O functions */
 

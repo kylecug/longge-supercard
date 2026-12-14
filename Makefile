@@ -3,7 +3,7 @@ VERSION_WORD := 0x00000018
 # Fork name and revision, shown after the upstream version (upstream 0.24 -> "0.24 Long v52"). Display only.
 CUSTOM_NAME := Longge SC
 # Shown as v0.55 and so on; "make bump-version" adds one (done for every release of this fork)
-CUSTOM_VERSION ?= 64
+CUSTOM_VERSION ?= 65
 # Languages built in (English + these): the others cost ~35KB of EWRAM. Use SFW_LANGS= (empty) for all of them.
 SFW_LANGS ?= zh
 export SFW_LANGS
@@ -115,7 +115,7 @@ CFLAGS=-O2 -ggdb \
 INGAME_CFLAGS=-Os -ggdb \
               $(BASEFLAGS) \
               -DVERSION_WORD="$(VERSION_WORD)" -DCUSTOM_VERSION=$(CUSTOM_VERSION) \
-              -DNO_SUPERCARD_INIT \
+              -DNO_SUPERCARD_INIT -DFF_USE_GETFATTIME \
               -DSD_PREERASE_BLOCKS_WRITE \
               -Wall -Isrc -I. \
               -mthumb -flto

@@ -70,6 +70,7 @@
 .globl font_base_addr
 .globl savefile_backups
 .globl ingame_sleep_frames
+.globl ingame_clock_ts
 .globl cheat_base_addr
 .globl spill_addr
 .globl savefile_pattern
@@ -127,6 +128,7 @@ menu_anim_speed:       .word 0x0    // Menu animation speed
 ingame_menu_palette:   .fill 8,2,0  // Filled with background, foreground and select colors
 savefile_backups:      .word 0x0    // Fill the number of backups to preserve.
 ingame_sleep_frames:   .word 0x0    // Auto sleep: V-blanks without a key down (~0: never)
+ingame_clock_ts:       .word 0x0    // NDS clock (seconds since 2000) moved on by the play time, 0: none
 
 savefile_pattern:      .fill 256, 1, 0          // File name pattern (NULL terminated)
 savestate_pattern:     .fill 256, 1, 0          // File name pattern (NULL terminated)

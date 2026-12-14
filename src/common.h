@@ -218,6 +218,7 @@ typedef struct {
 
 // Menu system
 void menu_init(int);    // Initializes meny system (ie. loading resources)
+void menu_open_launch_path(void);   // Opens the game the NDS launcher picked (if any)
 void menu_render(unsigned fcnt);     // Renders the menu to the backframe
 void menu_keypress(unsigned newkeys);   // Notifies key press
 bool menu_background(void);  // Between-frames work (cover lookup), true if a redraw is needed

@@ -57,6 +57,7 @@ extern char savestate_pattern[256];
 extern char guide_file[256];                     // Text guide (.txt next to the ROM)
 uint32_t fiq_frames_swap(uint32_t keep);         // Play time counter (V-blanks), see ingame.S
 extern uint32_t ingame_sleep_frames;             // Auto sleep: V-blanks without a key (~0: never)
+extern uint32_t ingame_clock_ts;                 // NDS clock (seconds since 2000), 0: none
 uint32_t fiq_idle_take(void);                    // Auto sleep counter (V-blanks without a key)
 static uint32_t play_secs;                       // Play time of the game (seconds)
 
@@ -150,6 +151,19 @@ static inline void vtick(void) {
   if (v < vc_last)
     vframes++;
   vc_last = v;
+}
+
+// Clock for the file dates (save states, screenshots, save backups): the NDS clock that came
+// when the game started, moved on by the play time each time the menu opens, plus the time
+// spent in the menu (vframes since clock_vf). Without the NDS clock: 2024-01-01, as before.
+static unsigned clock_vf;
+DWORD get_fattime(void) {
+  if (!ingame_clock_ts)
+    return ((DWORD)(2024 - 1980) << 25) | (1 << 21) | (1 << 16);
+  t_dec_date d;
+  timestamp2date(ingame_clock_ts + (vframes - clock_vf) / 60, &d);
+  return ((DWORD)(d.year + 20) << 25) | ((DWORD)d.month << 21) | ((DWORD)d.day << 16) |
+         (d.hour << 11) | (d.min << 5) | (d.sec >> 1);
 }
 
 const uint8_t animspd_lut[] = {
@@ -2504,6 +2518,11 @@ void ingame_menu_loop(uint32_t *use_cheats_hook) {
     pt_secs = pt_frames * 10 / 597;
     fiq_frames_swap(pt_frames - pt_secs * 597 / 10);
   }                        // (else not a sane count: the counter was not set)
+  if (ingame_clock_ts) {   // The clock: the game time since the last visit, and the menu time
+    const unsigned msecs = (vframes - clock_vf) / 60;
+    ingame_clock_ts += pt_secs + msecs;
+    clock_vf += msecs * 60;
+  }
   bool pt_pending = guide_file[0] != 0;
 
   uint16_t pk = 0xFFFF;    // Ensure we capture keys completely (avoid bouncing).
