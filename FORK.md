@@ -237,6 +237,30 @@ make BOARD=chis COMPRESSION_RATIO=10
 - 发新版前运行 `make bump-version`，把 Makefile 里的 `CUSTOM_VERSION` 加一（v0.55 → v0.56），再在 [CHANGELOG.md](CHANGELOG.md) 顶上写这一版的改动。
 - 开机动画和游戏内菜单的 logo 由 `tools/longge/gen.py` 生成（需要 numpy、Pillow），结果已经提交，平时编译不用运行它。
 
+## 配合 NDS 启动器 Longge DS
+
+Longge DS（仓库 kylecug/longge-ds-launcher，单独的 `LONGGE_DS.nds`，不替换 DSpico 自己的启动器）在 NDS / NDS Lite 上引导这张卡：
+
+- NDS 把时钟、名字、生日、选屏、亮度和要打开的游戏写进卡带 SDRAM 0x09DFF000 的交接区，固件开机读取。
+  固件的 `src/ndshandoff.h` 和启动器的 `common/longgeHandoff.h` 必须保持一致。
+- 工具 → NDS 信息：看交接区有没有收到、内容对不对。
+- 有了 NDS 的时钟，主界面底栏显示 HH:MM（XMB 界面没有底栏，不显示），存档和文件按 NDS 时间加游玩时长记日期。
+- 在 NDS 上选的游戏，固件开机直接开始加载（中途有问题照样会停下来问）。
+- Longge DS 的工具页能在 DS 上检查固件、把闪存备份到 DS 卡、用 .fw 升级固件（救砖引导不动，先备份，问两次）。
+- 实测记录（10 周期访问、SDRAM 全片测试、USB、真机发现的问题）见 [docs/nds-launcher-hardware.md](docs/nds-launcher-hardware.md)。
+
+## 开发备忘（避坑）
+
+- **EWRAM 很紧**：GitHub Actions 用 GCC 14，编出来比本地 GCC 13 大约 1.4KB。冷门代码标 `SIZE_OPT`，`fatfs/ff.c` 从 v0.65 起整个文件用 `-Os`。
+  本地能编过不代表 CI 能编过，推送后看 CI。
+- **超过 14.5MB 的 ROM 会盖掉 SDRAM 里的字库**：加载时不能再用中文字库画东西（v0.61 起百分比改用固件自带的英文数字字体）。
+- **收藏和刷写**：v53～v0.57 有收藏时自刷会校验失败，要先引导 v0.58 再刷。第一次从 v0.58 或更早刷到 v0.59 及以后会改写闪存第一个扇区（救砖引导），这一次断电只能靠 NDS 恢复。
+- 主固件在闪存 0x20000，头部 0xD8 是 Longge 版本号，0xDC 是 "RC" + 救砖引导版本；读版本要先看 0xDC 有没有 "RC"，有就去 0x20000+0xD8 读，否则会读到旧的 stage0 头。
+- 12px 中文字库不压缩（压缩的开机要多解压一两秒，用户选了不压缩）。
+- 补丁按文件名配对：ROM 旁边放同名的 `.patch`。
+- 交给用户的固件只给 `.fw` 文件。仓库只推 `master`。
+- NDS 端访问卡带 SDRAM 必须用 10 周期第一次访问（见上面的实测记录），否则读到的是总线残留或 ffff。
+
 ## 已知问题与说明
 
 - 这些改动主要是在电脑上按像素尺寸计算和模拟渲染后写成的，真机上的观感（字大小、窗口位置、截断）可能还需要微调。
