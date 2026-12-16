@@ -1,6 +1,6 @@
 #!/bin/bash
 # pgrun.sh <slug> <workdir> <中文标题> <out.txt>  : translate all pages with both keys in parallel, retry bad ones, assemble
-H="$(dirname "$0")"; slug=$1; W=$2
+H="$(dirname "$0")"; slug=$1; W=$2; export PG_GLOSS=$H/pg_glossary_short.txt PG_CHUNK=1200
 ids=$(ls $W/src | sed 's/c\(..\).txt/\1/')
 a=$(echo "$ids" | awk 'NR%2==1'); b=$(echo "$ids" | awk 'NR%2==0')
 python -I $H/pgtrans.py $W 1 $a > $W/t1.txt 2>&1 & python -I $H/pgtrans.py $W 2 $b > $W/t2.txt 2>&1; wait
