@@ -8494,6 +8494,23 @@ SIZE_OPT void menu_open_launch_path(void) {
   set_supercard_mode(MAPPED_SDRAM, true, true);
   char *p = (char*)v32;
   p[255] = 0;
+  #ifdef SUPPORT_NORGAMES
+  // A game kept in the NOR ("NOR:<file name>"): its load window opens, and A starts it as it
+  // does from the NOR page
+  if (p[0] == 'N' && p[1] == 'O' && p[2] == 'R' && p[3] == ':') {
+    flashbrowser_reload();
+    for (unsigned i = 0; i < sdr_state->nordata.gamecnt; i++) {
+      const t_flash_game_entry *e = &sdr_state->nordata.games[i];
+      if (strcmp(e->game_name, p + 4) == 0) {
+        browser_open_nor(e);
+        if (spop.pop_num == POPUP_GBA_NORLOAD && spop.submenu == GbaLoadPopInfo && !spop.alert_msg)
+          keypress_popup_norload(KEY_BUTTA);
+        break;
+      }
+    }
+    return;
+  }
+  #endif
   FILINFO info;
   if (p[0] == '/' && f_stat(p, &info) == FR_OK && !(info.fattrib & AM_DIR)) {
     browser_open(p, info.fsize);
