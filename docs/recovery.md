@@ -26,7 +26,14 @@ v0.70 的保护（`src/loader.c` 的 `flash_gba_nor`，`src/menu.c` 写 NOR 的�
 4. 每次擦除、写入前读一下映射窗口开头：和固件块开头一样，说明卡上 CPLD 的映射已经丢了
    （例如电压掉下去时 CPLD 先复位），立即停止。
 
-## 写回固件
+## 写回固件：方法一，用 NDS（launcher v0.2.13 起）
+
+把卡插在 DS / DS Lite 的 GBA 槽，开 Longge 启动器：START → GBA → GBA 卡槽 → Tools → **强制写入（救砖）**。
+它不看卡头，发 CPLD 解锁后按闪存芯片自己的 ID 和 CFI 识别，选 DS 卡根目录或 `/_pico/longge` 里的 `.fw`，
+从闪存开头写入完整映像（救砖程序和卡头一起），卡头最后写，然后读回校验。只写 2 MiB 固件区，NOR 游戏不动。
+电量低时不让写。卡上电就短路、或者芯片认不出来时，这个方法和下面的方法都救不了。
+
+## 写回固件：方法二，用 GBxCart RW + FlashGBX
 
 需要 GBxCart RW（固件 L16 以上）和 FlashGBX 5.x。
 
