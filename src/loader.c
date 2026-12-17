@@ -44,9 +44,16 @@
 #define GBA_ROM_ADDR16(addr, value)   *((volatile uint16_t *)(0x08000000 + addr)) = (value)
 #define GBA_ROM_ADDR32(addr, value)   *((volatile uint32_t *)(0x08000000 + addr)) = (value)
 
-// The firmware block (#0) is mapped to the last 4MiB block, plus its offset.
-#define FLASH_DIRSAV_PAYLOAD_W0       (0x0A000000 - NOR_BLOCK_SIZE + 0x00190000)
-#define FLASH_IGM_TRAMPOLINE_W0       (0x0A000000 - NOR_BLOCK_SIZE + 0x00198000)
+// The firmware block (#0) is mapped to the last 4MiB block, plus its offset. The payloads sit at
+// 0x190000 and 0x198000 of the main image (rom_boot.S), which starts 0x20000 into the flash when the
+// rescue loader takes the first sector: games flashed by v0.59 to v0.67 point at the wrong place.
+#ifdef RESCUE_LOADER
+  #define FW_IMAGE_OFFSET             0x00020000
+#else
+  #define FW_IMAGE_OFFSET             0x00000000
+#endif
+#define FLASH_DIRSAV_PAYLOAD_W0       (0x0A000000 - NOR_BLOCK_SIZE + FW_IMAGE_OFFSET + 0x00190000)
+#define FLASH_IGM_TRAMPOLINE_W0       (0x0A000000 - NOR_BLOCK_SIZE + FW_IMAGE_OFFSET + 0x00198000)
 
 #define ING_PALETTE_BASE    240
 
