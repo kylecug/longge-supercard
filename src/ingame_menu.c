@@ -32,6 +32,7 @@
 #include "supercard_driver.h"
 #include "res/icons-menu.h"
 #include "ingame.h"
+#include "ndshandoff.h"
 
 #include "directsave.h"
 #include "txtview.h"
@@ -663,6 +664,15 @@ void draw_text(const char *t, uint8_t *fb, unsigned x, unsigned y, unsigned colo
 #define LOGO_LINE_Y  15     // Red line (1 pixel)
 #define LOGO_VER_Y   14     // Version text (top of the font cell, the glyphs start lower)
 #define PLAYTIME_Y    0
+static void clock_text(char *dst, unsigned size) {
+  if (!ingame_clock_ts) {
+    npf_snprintf(dst, size, "--:--");
+    return;
+  }
+  t_dec_date d;
+  timestamp2date(ingame_clock_ts + (vframes - clock_vf) / 60, &d);
+  npf_snprintf(dst, size, "%02u:%02u", d.hour, d.min);
+}
 static void render_logo(uint8_t *fb) {
   spanimg_draw(logo_spans, fb, LOGO_X, LOGO_Y);
   char ver[48];
@@ -672,6 +682,10 @@ static void render_logo(uint8_t *fb) {
   const unsigned w = MAX(font_width(ver), LOGO_W - LOGO_TEXT_X);
   for (unsigned i = 0; i < w; i++)
     spanimg_pixel(fb, x + i, LOGO_LINE_Y, LOGO_RED);
+  // The clock (the NDS time the game started with, moved on), top right; "--:--" without one
+  char tm[8];
+  clock_text(tm, sizeof(tm));
+  draw_text(tm, fb, SCREEN_WIDTH - 6 - font_width(tm), PLAYTIME_Y, HI_COLOR);
 }
 
 static void init_logo_palette(volatile uint16_t *pal) {
@@ -772,7 +786,7 @@ void draw_main_menu(uint8_t *fb, unsigned framen) {
   if (play_secs) {
     char tmp[32];
     npf_snprintf(tmp, sizeof(tmp), msgs[ingame_menu_lang][IMENU_PLAYTIME], play_secs / 3600, (play_secs / 60) % 60);
-    draw_text(tmp, fb, SCREEN_WIDTH - 6 - font_width(tmp), PLAYTIME_Y, HI_COLOR);
+    draw_text(tmp, fb, SCREEN_WIDTH - 6 - font_width("00:00") - 10 - font_width(tmp), PLAYTIME_Y, HI_COLOR);
   }
 
   selbarpos = MAIN_Y0 + MAIN_DY*copt;
@@ -994,14 +1008,32 @@ bool action_reset_game() {
   reset_game();
   return false;
 }
-bool action_reset_fw() {
+// The firmware starts again with no clock of its own: leave it the one of the game, in the SDRAM
+// (see t_lg_clock). Only below the in-game menu's payload.
+static void leave_clock(void) {
+  if (!ingame_clock_ts)
+    return;
+  const uint32_t ts = ingame_clock_ts + (vframes - clock_vf) / 60;
+  set_supercard_mode(MAPPED_SDRAM, true, false);
+  volatile t_lg_clock *c = (volatile t_lg_clock*)LGT_ADDR;
+  c->ts = ts;
+  c->check = ts ^ LGT_MAGIC ^ 0xA5A5A5A5u;
+  c->magic = LGT_MAGIC;
+}
+
+static void reset_fw_clock(void) {
+  leave_clock();
   reset_fw();
+}
+
+bool action_reset_fw() {
+  reset_fw_clock();
   return false;
 }
 bool action_reset_fw_nosave() {
   // Skip saving on reboot!
   if (program_sram_dump(NULL, 0))
-    reset_fw();    // Go ahead and reboot to flash.
+    reset_fw_clock();    // Go ahead and reboot to flash.
 
   popup.msg = msgs[ingame_menu_lang][IMENU_MSG_SAVEC];
   return false;
@@ -1118,7 +1150,7 @@ bool action_save_reset() {
     // Do not write any file on reboot (it's done already!)
     program_sram_dump(NULL, 0);
     // Go ahead and reboot to flash.
-    reset_fw();
+    reset_fw_clock();
   }
   return false;
 }

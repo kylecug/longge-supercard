@@ -32,8 +32,22 @@ SIZE_OPT void nds_handoff_read(void) {
   nds_info.d_magic = h->magic;
   nds_info.d_sum = h->checksum;
   nds_info.d_calc = lgh_checksum((volatile uint32_t*)h, sizeof(t_lg_handoff) / 4);
-  if (h->magic != LGH_MAGIC)
+  if (h->magic != LGH_MAGIC) {
+    // No block from the launcher: maybe the in-game menu left the clock on its way here
+    volatile t_lg_clock *c = (volatile t_lg_clock*)LGT_ADDR;
+    if (c->magic == LGT_MAGIC) {
+      const uint32_t ts = c->ts;
+      const bool good = c->check == (ts ^ LGT_MAGIC ^ 0xA5A5A5A5u) && ts && ts < 3155760000u;
+      c->magic = 0;
+      if (good) {
+        nds_info.ts = ts;
+        nds_info.time_ok = true;
+        nds_info.from_menu = true;
+        TM2CNT = 0; TM2D = 0; TM2CNT = 0x83;
+      }
+    }
     return;
+  }
   const bool ok = h->version == LGH_VERSION && h->size == sizeof(t_lg_handoff) &&
                   h->checksum == nds_info.d_calc;
   h->magic = 0;     // Read once: a reboot or the next power on doesn't see it again
@@ -53,7 +67,8 @@ SIZE_OPT void nds_handoff_read(void) {
 SIZE_OPT void nds_handoff_irq_ready(void) {
   if (!nds_info.time_ok)
     return;
-  nds_info.pre_secs = SWITCH_SECS + (TM2D + 8192) / 16384;
+  // (the reset of the in-game menu skips the BIOS logo: no switch time to add)
+  nds_info.pre_secs = (nds_info.from_menu ? 0 : SWITCH_SECS) + (TM2D + 8192) / 16384;
   TM2CNT = 0;
   nds_info.base_frame = frame_count;
 }

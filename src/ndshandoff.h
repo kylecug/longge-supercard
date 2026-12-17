@@ -59,6 +59,18 @@ static inline uint32_t lgh_checksum(const volatile uint32_t *w, unsigned words) 
   return x;
 }
 
+// The clock the in-game menu leaves when it restarts the firmware (a game's menu, "back to the
+// firmware"): the firmware has lost its own count by then. Written to the SDRAM right before the
+// reset (below the block above, which the launcher's rows fill up to 0x09DFF514), read and cleared
+// by the firmware at boot like the block above. Not there after a power on: the SDRAM is empty.
+#define LGT_ADDR      0x09DFEF00u
+#define LGT_MAGIC     0x4D54474Cu     // "LGTM"
+typedef struct {
+  uint32_t magic;           // LGT_MAGIC
+  uint32_t ts;              // The clock when the menu reset the firmware (seconds since 2000)
+  uint32_t check;           // ts ^ LGT_MAGIC ^ 0xA5A5A5A5
+} t_lg_clock;
+
 // Test blocks the launcher writes next to the handoff, so the firmware can tell what became of
 // the SDRAM across the switch (debugging aid). Each block: LGH_CANARY_HW halfwords, the first the
 // tag, the second the seed, the rest lgh_canary(i, seed). The firmware clears the tags once read.

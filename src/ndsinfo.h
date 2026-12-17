@@ -10,6 +10,7 @@
 typedef struct {
   bool valid;               // The launcher passed a good block at this boot (its rows stay in the SDRAM)
   bool time_ok;             // ... with the NDS clock in it
+  bool from_menu;           // the clock came from the in-game menu's restart, not from the launcher
   uint32_t ts;              // NDS clock at the switch (seconds since 2000)
   uint32_t pre_secs;        // Seconds from the switch to the V-blank counter start (estimated)
   unsigned base_frame;      // frame_count when the counter started
