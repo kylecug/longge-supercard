@@ -71,6 +71,16 @@ typedef struct {
   uint32_t check;           // ts ^ LGT_MAGIC ^ 0xA5A5A5A5
 } t_lg_clock;
 
+// What the firmware writes when it has read the launcher's block above: the block itself stays (the in-game menu's
+// restart needs its rows, name and settings again), and this says "read at an earlier boot" by the block's checksum.
+// A later boot takes the block again only when the in-game menu left its clock (LGT) on the way.
+#define LGS_ADDR      0x09DFEF20u
+#define LGS_MAGIC     0x4E53474Cu     // "LGSN"
+typedef struct {
+  uint32_t magic;           // LGS_MAGIC
+  uint32_t cookie;          // the checksum of the block that was read
+} t_lg_seen;
+
 // Test blocks the launcher writes next to the handoff, so the firmware can tell what became of
 // the SDRAM across the switch (debugging aid). Each block: LGH_CANARY_HW halfwords, the first the
 // tag, the second the seed, the rest lgh_canary(i, seed). The firmware clears the tags once read.

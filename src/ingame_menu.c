@@ -158,11 +158,23 @@ static inline void vtick(void) {
 // when the game started, moved on by the play time each time the menu opens, plus the time
 // spent in the menu (vframes since clock_vf). Without the NDS clock: 2024-01-01, as before.
 static unsigned clock_vf;
+// ingame_clock_ts sits in the payload's code area (EWRAM, filled by the loader): what the menu changes there is gone when
+// it closes, so the next visit would start from the game's start time again. The live clock is kept in the saved data
+// (the IWRAM .data/.bss that is written back on exit), taken from ingame_clock_ts at the first visit.
+static uint32_t clock_live;
+static bool clock_live_set;
+static void clock_begin(void) {
+  if (!clock_live_set) {
+    clock_live = ingame_clock_ts;
+    clock_live_set = true;
+  }
+}
 DWORD get_fattime(void) {
-  if (!ingame_clock_ts)
+  clock_begin();
+  if (!clock_live)
     return ((DWORD)(2024 - 1980) << 25) | (1 << 21) | (1 << 16);
   t_dec_date d;
-  timestamp2date(ingame_clock_ts + (vframes - clock_vf) / 60, &d);
+  timestamp2date(clock_live + (vframes - clock_vf) / 60, &d);
   return ((DWORD)(d.year + 20) << 25) | ((DWORD)d.month << 21) | ((DWORD)d.day << 16) |
          (d.hour << 11) | (d.min << 5) | (d.sec >> 1);
 }
@@ -665,12 +677,13 @@ void draw_text(const char *t, uint8_t *fb, unsigned x, unsigned y, unsigned colo
 #define LOGO_VER_Y   14     // Version text (top of the font cell, the glyphs start lower)
 #define PLAYTIME_Y    0
 static void clock_text(char *dst, unsigned size) {
-  if (!ingame_clock_ts) {
+  clock_begin();
+  if (!clock_live) {
     npf_snprintf(dst, size, "--:--");
     return;
   }
   t_dec_date d;
-  timestamp2date(ingame_clock_ts + (vframes - clock_vf) / 60, &d);
+  timestamp2date(clock_live + (vframes - clock_vf) / 60, &d);
   npf_snprintf(dst, size, "%02u:%02u", d.hour, d.min);
 }
 static void render_logo(uint8_t *fb) {
@@ -1011,9 +1024,10 @@ bool action_reset_game() {
 // The firmware starts again with no clock of its own: leave it the one of the game, in the SDRAM
 // (see t_lg_clock). Only below the in-game menu's payload.
 static void leave_clock(void) {
-  if (!ingame_clock_ts)
+  clock_begin();
+  if (!clock_live)
     return;
-  const uint32_t ts = ingame_clock_ts + (vframes - clock_vf) / 60;
+  const uint32_t ts = clock_live + (vframes - clock_vf) / 60;
   set_supercard_mode(MAPPED_SDRAM, true, false);
   volatile t_lg_clock *c = (volatile t_lg_clock*)LGT_ADDR;
   c->ts = ts;
@@ -2550,9 +2564,10 @@ void ingame_menu_loop(uint32_t *use_cheats_hook) {
     pt_secs = pt_frames * 10 / 597;
     fiq_frames_swap(pt_frames - pt_secs * 597 / 10);
   }                        // (else not a sane count: the counter was not set)
-  if (ingame_clock_ts) {   // The clock: the game time since the last visit, and the menu time
+  clock_begin();
+  if (clock_live) {        // The clock: the game time since the last visit, and the menu time
     const unsigned msecs = (vframes - clock_vf) / 60;
-    ingame_clock_ts += pt_secs + msecs;
+    clock_live += pt_secs + msecs;
     clock_vf += msecs * 60;
   }
   bool pt_pending = guide_file[0] != 0;

@@ -32,29 +32,52 @@ SIZE_OPT void nds_handoff_read(void) {
   nds_info.d_magic = h->magic;
   nds_info.d_sum = h->checksum;
   nds_info.d_calc = lgh_checksum((volatile uint32_t*)h, sizeof(t_lg_handoff) / 4);
-  if (h->magic != LGH_MAGIC) {
-    // No block from the launcher: maybe the in-game menu left the clock on its way here
+  // The clock the in-game menu left on its way here (read once)
+  uint32_t menu_ts = 0;
+  {
     volatile t_lg_clock *c = (volatile t_lg_clock*)LGT_ADDR;
     if (c->magic == LGT_MAGIC) {
       const uint32_t ts = c->ts;
       const bool good = c->check == (ts ^ LGT_MAGIC ^ 0xA5A5A5A5u) && ts && ts < 3155760000u;
       c->magic = 0;
-      if (good) {
-        nds_info.ts = ts;
-        nds_info.time_ok = true;
-        nds_info.from_menu = true;
-        TM2CNT = 0; TM2D = 0; TM2CNT = 0x83;
-      }
+      if (good)
+        menu_ts = ts;
+    }
+  }
+  if (h->magic != LGH_MAGIC) {
+    // No block from the launcher: only the clock, when the in-game menu left it
+    if (menu_ts) {
+      nds_info.ts = menu_ts;
+      nds_info.time_ok = true;
+      nds_info.from_menu = true;
+      TM2CNT = 0; TM2D = 0; TM2CNT = 0x83;
     }
     return;
   }
   const bool ok = h->version == LGH_VERSION && h->size == sizeof(t_lg_handoff) &&
                   h->checksum == nds_info.d_calc;
-  h->magic = 0;     // Read once: a reboot or the next power on doesn't see it again
-  if (!ok)
+  volatile t_lg_seen *seen = (volatile t_lg_seen*)LGS_ADDR;
+  const bool was_read = seen->magic == LGS_MAGIC && seen->cookie == h->checksum;
+  if (!ok) {
+    h->magic = 0;
     return;
-
+  }
+  if (was_read && !menu_ts)
+    return;         // Read at an earlier boot, and this is not the in-game menu's restart: a reboot doesn't see it again
+  if (!was_read) {
+    // Read once; the block stays for the in-game menu's restart (a reboot with no clock from it doesn't use it)
+    seen->magic = LGS_MAGIC;
+    seen->cookie = h->checksum;
+  }
   nds_info.valid = true;
+  if (menu_ts) {
+    // Back from the in-game menu: the clock of the game, the launcher's rows and settings
+    nds_info.ts = menu_ts;
+    nds_info.time_ok = true;
+    nds_info.from_menu = true;
+    TM2CNT = 0; TM2D = 0; TM2CNT = 0x83;
+    return;
+  }
   // (up to 2099-12-31)
   if ((h->flags & LGH_FLAG_TIME) && h->ts < 3155760000u) {
     nds_info.ts = h->ts;

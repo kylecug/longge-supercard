@@ -8485,7 +8485,7 @@ uint16_t get_keypress() {
 // The game picked on the NDS (Longge DS): its load window opens at once, as if A had been
 // pressed on it in the browser (A starts it with the usual settings, B goes back to the menu).
 SIZE_OPT void menu_open_launch_path(void) {
-  if (!nds_info.valid)
+  if (!nds_info.valid || nds_info.from_menu)   // (from the in-game menu: the game was opened already)
     return;
   uint32_t v32[256 / 4];
   // (the handoff block stays in the SDRAM: read with the SD interface off, see tools_open_ndsinfo)
