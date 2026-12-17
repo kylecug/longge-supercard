@@ -7295,10 +7295,11 @@ SIZE_OPT static void keypress_popup_norwrite(unsigned newkeys) {
         memset(&ne.blkmap, 0, sizeof(ne.blkmap));
         strbcpy(ne.game_name, info->romfn, sizeof(ne.game_name));
 
-        flashmgr_allocate_blocks(ne.blkmap, blkcnt, (t_reg_entry*)&sdr_state->nordata);
-
-        // Go ahead and start the flasher-loader with patching support.
-        unsigned errc = flash_gba_nor(info->romfn, info->romfs, &info->romh, p,
+        // Without the blocks, the map would show the firmware block: nothing is flashed then
+        unsigned errc = ERR_FLASH_OP;
+        if (flashmgr_allocate_blocks(ne.blkmap, blkcnt, (t_reg_entry*)&sdr_state->nordata))
+          // Go ahead and start the flasher-loader with patching support.
+          errc = flash_gba_nor(info->romfn, info->romfs, &info->romh, p,
                                       info->use_dsaving, info->ingame_menu_enabled,
                                       info->rtc_patch_enabled,
                                       ne.blkmap, loadrom_progress,

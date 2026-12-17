@@ -385,6 +385,27 @@ SIZE_OPT unsigned load_gba_rom(
   return 0;
 }
 
+// What the flash shows at the start of the firmware block: the NOR map of the CPLD falls back
+// to all zero (the firmware block in every 4MiB window) when its supply dips, and an erase
+// sent then would hit the firmware. Before each erase and write the start of the window is
+// compared with this: the same means the map is gone, and the flashing stops.
+#define FW_HEAD_WORDS 96
+static void read_window_head(uint16_t *head) {
+  set_supercard_mode(MAPPED_FIRMWARE, false, false);
+  for (unsigned i = 0; i < FW_HEAD_WORDS; i++)
+    head[i] = ((volatile uint16_t*)GBA_ROM_ADDR)[i];
+  set_supercard_mode(MAPPED_SDRAM, true, true);
+}
+
+static bool nor_map_lost(const uint16_t *fwhead) {
+  uint16_t now[FW_HEAD_WORDS];
+  read_window_head(now);
+  for (unsigned i = 0; i < FW_HEAD_WORDS; i++)
+    if (now[i] != fwhead[i])
+      return false;
+  return true;
+}
+
 // Flashes a game to NOR patching it as necessary. This includes DirSav as well as IGM.
 NOINLINE
 SIZE_OPT unsigned flash_gba_nor(
@@ -415,13 +436,48 @@ SIZE_OPT unsigned flash_gba_nor(
   if (res != FR_OK)
     return ERR_LOAD_BADROM;
 
+  // The game's blocks must all be real ones: block 0 is the firmware's
+  const unsigned nblocks = (fs + NOR_BLOCK_SIZE - 1) / NOR_BLOCK_SIZE;
+  for (unsigned i = 0; i < nblocks && i < MAX_GAME_BLOCKS; i++) {
+    if (!blkmap[i]) {
+      f_close(&fd);
+      return ERR_FLASH_OP;
+    }
+  }
+
+  // Chunks that divide a NOR block: a chunk must never reach past the game's last block, where
+  // the window shows the firmware block (a 1.5MiB chunk once erased the firmware's start after
+  // every game of 4, 8 or 16MiB).
+  while (ssize > LOAD_BS && (NOR_BLOCK_SIZE % ssize) != 0)
+    ssize = 1U << (31 - __builtin_clz(ssize));
+  if (NOR_BLOCK_SIZE % ssize) {
+    f_close(&fd);
+    return ERR_FLASH_OP;
+  }
+
+  // The firmware block's start, as the map shows it when it falls back to zero.
+  uint16_t fwhead[FW_HEAD_WORDS];
+  reset_superchis_normap();
+  read_window_head(fwhead);
+
   // Map the game to the base 32MiB address space.
   set_superchis_normap(blkmap);
+  if (nor_map_lost(fwhead)) {
+    f_close(&fd);
+    reset_superchis_normap();
+    return ERR_FLASH_OP;
+  }
 
   t_flash_erase_state erst;
   for (uint32_t bigoff = 0; bigoff < fs; bigoff += ssize) {
-    // Start clearing the flash block we will be writing to!
-    flash_erase_fsm_start(&erst, GBA_ROM_BASE_WS1 + bigoff, flashinfo.blksize, ssize / flashinfo.blksize);
+    // Start clearing the flash block we will be writing to! Only up to the end of the game.
+    uint32_t chunk = MIN(ssize, ((fs - bigoff) + flashinfo.blksize - 1) / flashinfo.blksize * flashinfo.blksize);
+    if (nor_map_lost(fwhead)) {
+      f_close(&fd);
+      reset_superchis_normap();
+      return ERR_FLASH_OP;
+    }
+    flash_erase_fsm_start(&erst, GBA_ROM_BASE_WS1 + bigoff, flashinfo.blksize, chunk / flashinfo.blksize);
 
     // Load the ROM in chunks to the scratch area. So that we can mange it.
     for (uint32_t offset = 0; offset < ssize && offset + bigoff < fs; offset += LOAD_BS) {
@@ -430,6 +486,11 @@ SIZE_OPT unsigned flash_gba_nor(
         if (progress)
           progress((bigoff + offset / 4) >> 8, fs >> 8);
 
+        if (nor_map_lost(fwhead)) {
+          f_close(&fd);
+          reset_superchis_normap();
+          return ERR_FLASH_OP;
+        }
         flash_erase_fsm_step(&erst);
       }
 
@@ -457,6 +518,11 @@ SIZE_OPT unsigned flash_gba_nor(
 
     // Wait until erasing is complete (if it didn't complete in the meantime)
     while (1) {
+      if (nor_map_lost(fwhead)) {
+        f_close(&fd);
+        reset_superchis_normap();
+        return ERR_FLASH_OP;
+      }
       int r = flash_erase_fsm_step(&erst);
       if (r > 0)
         break;
@@ -475,6 +541,11 @@ SIZE_OPT unsigned flash_gba_nor(
         progress((bigoff + ssize / 4 + offset * 3/4) >> 8, fs >> 8);
 
       unsigned toflash = MIN(flashinfo.blksize, fs - absoff);
+      if (nor_map_lost(fwhead)) {
+        f_close(&fd);
+        reset_superchis_normap();
+        return ERR_FLASH_OP;
+      }
       bool wr_ok = flash_program_buffered(flashaddr, &scratch[offset], toflash, flashinfo.blkwrite);
 
       // Check the written block if so configured
