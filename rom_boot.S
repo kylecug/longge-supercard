@@ -805,16 +805,6 @@ assets_start:
 #endif
 assets_end:
 
-#if defined(SUPPORT_NORGAMES)
-  // We place a mirror copy of the DirSave payload so it can be used by NOR games.
-  .org 0x00190000
-  .incbin "directsave.payload"
-
-  // The IGM trampoline handles IRQs and switches to SDRAM-IGM
-  .org 0x00198000
-  .incbin "ingame_trampoline.payload"
-#endif
-
 #if defined(BUNDLE_SOUNDS)
   // Second asset block, copied to SDRAM right after the first one.
   .balign 2048
@@ -836,6 +826,18 @@ assets2_start:
   .word 0               @ End of asset list
   .word 0
 assets2_end:
+#endif
+
+#if defined(SUPPORT_NORGAMES)
+  // The payloads NOR games use sit at the very end of the 2MiB firmware area, at a fixed flash address
+  // (0x1F0000 and 0x1F8000: games flashed by v0.68 or later point there), so the assets above can grow.
+  // We place a mirror copy of the DirSave payload so it can be used by NOR games.
+  .org (0x001F0000 - IMAGE_OFF)
+  .incbin "directsave.payload"
+
+  // The IGM trampoline handles IRQs and switches to SDRAM-IGM
+  .org (0x001F8000 - IMAGE_OFF)
+  .incbin "ingame_trampoline.payload"
 #endif
 
 
