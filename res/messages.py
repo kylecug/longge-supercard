@@ -43,14 +43,14 @@ en_strings = [
   "MSG_KNOB_DISABLED": "< Off >",
 
   "MSG_Q0_DELFILE":  "Delete this file?",
-  "MSG_Q1_NOPATCH":  "No patches were found for this ROM, do you want to generate them?",
+  "MSG_Q1_NOPATCH":  "No patches were found for this ROM. Generate them now?",
   "MSG_Q1_PATCHENG": "PatchEngine has not processed this ROM, generate patches now?",
-  "MSG_Q2_SRAMTST":  "After running this test, you must shutdown your GBA for aprox. 2 minutes. Continue?",
-  "MSG_Q3_LOADPDB":  "Do you want to load and replace your patch database?",
-  "MSG_Q4_DELREC":   "Delete recently played game? (Does not delete the ROM!)",
+  "MSG_Q2_SRAMTST":  "After running this test, you must shutdown your GBA for approximately 2 minutes. Continue?",
+  "MSG_Q3_LOADPDB":  "Load and replace the patch database?",
+  "MSG_Q4_DELREC":   "Remove from the recent list? (The ROM is not deleted)",
 
   "MSG_PATCHGEN_OK": "Patch generation completed!",        # alertmsg
-  "MSG_SRAMTST_RDY": "You might now power off!",           # alertmsg
+  "MSG_SRAMTST_RDY": "The console may now be powered off!",           # alertmsg
 
   "MSG_SRAMTST_OK":    "SRAM test passed!",                # alertmsg
   "MSG_SRAMTST_FAIL":  "SRAM test FAILED!",                # alertmsg
@@ -177,7 +177,7 @@ en_strings = [
   "MSG_INGAME_I":      "Show menu on combo key press",
   "MSG_PATCHE_I":      "Run PatchEngine to generate patches for this ROM",
   "MSG_PATCHRTC_I":    "Emulate an RTC clock (only on supported games). Press A to change time & date.",
-  "MSG_REMEMB_I":      "Remembers this settings in the future",
+  "MSG_REMEMB_I":      "Remembers these settings for future use",
   "MSG_CHEATSDIS_I":   "Cheats are globally disabled in the settings menu",
   "MSG_CHEATSNOA_I":   "No cheats were found for this ROM",
 
@@ -238,9 +238,9 @@ en_strings = [
   "MSG_FAV_ADDED": "Added to favorites",
   "MSG_FAV_REMOVED": "Removed from favorites",
   "MSG_FAV_FULL": "The favorites list is full (128)",
-  "MSG_FAV_RANDOM": "Pick one at random",
+  "MSG_FAV_RANDOM": "Select at random",
   "MSG_FAV_EMPTY": "No favorites yet",
-  "MSG_FAV_EMPTY_H": "SELECT on a game in Browse adds it",
+  "MSG_FAV_EMPTY_H": "Press SELECT on a game in Browse to add it",
   "MSG_HINT_FAVS": "SELECT: del / START: menu",
   "MSG_Q_FAVDEL": "Remove this game from the favorites?",
   "MSG_FMGR_BACKUPS": "Save backups",
@@ -248,7 +248,7 @@ en_strings = [
   "MSG_TOOLS_SAVBAK": "Save backups",
   "MSG_TOOLS_NDSINFO": "NDS info",
   "MSG_NDS_NONE": "Not started from an NDS",
-  "MSG_COVERS_EMPTY": "There is nothing in this list",
+  "MSG_COVERS_EMPTY": "This list is empty",
   "MSG_UIS_LAYOUT": "Main page",
   "MSG_LAYOUT_0": "Classic",
   "MSG_LAYOUT_1": "XMB",
@@ -267,11 +267,11 @@ en_strings = [
   "MSG_XMB_C7": "Pictures",
   "MSG_XMB_C8": "Tools",
   "MSG_XMB_SCANNING": "Scanning the SD card...",
-  "MSG_XMB_EMPTY": "Nothing here",
+  "MSG_XMB_EMPTY": "Empty",
   "MSG_XMB_RESCAN": "Scan the SD card again",
   "MSG_STATS_UNKNOWN": "(unknown game)",
   "MSG_STATS_FOOT": "%u games, %s in total",
-  "MSG_STATS_EMPTY": "No play time yet (in-game menu needed)",
+  "MSG_STATS_EMPTY": "No play time recorded (requires the in-game menu)",
   "MSG_BAK_CURRENT": "Current save",
   "MSG_BAK_NTH_NEW": "Backup %u (newest)",
   "MSG_BAK_NTH": "Backup %u",
@@ -324,7 +324,7 @@ en_strings = [
   "MSG_TXM_ADDMARK": "+ Add bookmark",
   "MSG_TXM_NOCHAP":  "No chapters found",
   "MSG_FMGR_HIDE":   "Hide file/directory",
-  "MSG_FMGR_UNHIDE": "Un-Hide file/directory",
+  "MSG_FMGR_UNHIDE": "Unhide file/directory",
 
   "MSG_SAVOPT_OPT0": "Write SRAM to sav",
   "MSG_SAVOPT_OPT1": "Load sav to SRAM",
@@ -337,7 +337,7 @@ en_strings = [
   "MSG_REMEMB_CFG_OK": "Config saved!",                  # alertmsg
 
   "MSG_FWUP_HOTKEY":   "Allow flashing in START > Info",
-  "MSG_FLASH_ALLOW":   "Allow flashing for now (A)",
+  "MSG_FLASH_ALLOW":   "Allow flashing temporarily (A)",
   "MSG_FLASH_REVOKE":  "Flashing allowed - cancel (A)",
   "MSG_FLASH_RISK":    "RISK: power loss or a bad file while flashing can brick the cart. With the rescue loader (Info, last page) hold L at power on to recover; otherwise it needs an NDS + flash cart.",
   "MSG_FWUP_ENABLED":  "Update flashing is enabled",
@@ -362,20 +362,20 @@ en_strings = [
   "MSG_FWUP_BADFL":   "Bad FW variant!",                   # alertmsg
 
   "MSG_FWUP_ERRSZ":   "Invalid update size!",              # alertmsg
-  "MSG_FWUP_ERRRD":   "Can't read file!",                  # alertmsg
+  "MSG_FWUP_ERRRD":   "Unable to read the file!",                  # alertmsg
   "MSG_FWUP_ERRCL":   "Erase error!",                      # alertmsg
   "MSG_FWUP_ERRPG":   "Flashing error!",                   # alertmsg
   "MSG_FWUP_ERRVR":   "Verification failed!",              # alertmsg
 
-  "MSG_ERR_GENERIC": "An error occured!",                  # alertmsg
+  "MSG_ERR_GENERIC": "An error occurred!",                  # alertmsg
   "MSG_ERR_SETSAVE": "Error saving settings!",             # alertmsg
   "MSG_ERR_DELFILE": "Error deleting file!",               # alertmsg
   "MSG_ERR_READ":    "Error: could not load ROM!",         # alertmsg
-  "MSG_ERR_NOEMU":   "Can't find emulator!",               # alertmsg
+  "MSG_ERR_NOEMU":   "Emulator not found!",               # alertmsg
   "MSG_ERR_TOOBIG":  "The GBA file is too big!",           # alertmsg
-  "MSG_ERR_SAVERD":  "Error: can't read save file",        # alertmsg
-  "MSG_ERR_SAVEWR":  "Error: can't write save file",       # alertmsg
-  "MSG_ERR_SAVEPR":  "Error: can't prepare save file",     # alertmsg
+  "MSG_ERR_SAVERD":  "Error: unable to read the save file",        # alertmsg
+  "MSG_ERR_SAVEWR":  "Error: unable to write the save file",       # alertmsg
+  "MSG_ERR_SAVEPR":  "Error: unable to prepare the save file",     # alertmsg
   "MSG_ERR_SAVEIT":  "Error: unknown internal error",      # alertmsg
   "MSG_ERR_UNKTYP":  "Unknown file type!",                 # alertmsg
 
@@ -389,7 +389,7 @@ en_strings = [
   ("SUPPORT_NORGAMES", {
   "MSG_NOR_EMPTY":    "Flash is empty",
   "MSG_Q5_DELNORG":   "Delete this game from flash memory?",
-  "MSG_Q6_CLRNOR":    "Do you want to format the internal flash memory?",
+  "MSG_Q6_CLRNOR":    "Format the internal flash memory?",
   "MSG_ERR_NORUPD":   "Flash write failed!",                 # alertmsg
   "MSG_ERR_NORSPC":   "Insufficient disk space!",            # alertmsg
   "MSG_NOR_WRITE":    "Write game to flash",
@@ -439,15 +439,15 @@ en_menu_strings = [
   "IMENU_IMG_NONE":         "No BMP in the folder named like the ROM",   # igm-alertmsg
   "IMENU_IMG_BAD":          "Cannot show this BMP",                       # igm-alertmsg
   "IMENU_DSC_RESET":        "Restart or quit",
-  "IMENU_DSC_SAVE":         "Write it now",
-  "IMENU_DSC_SSTATE":       "Save/load anywhere",
+  "IMENU_DSC_SAVE":         "Write the save now",
+  "IMENU_DSC_SSTATE":       "Save or load at any point",
   "IMENU_DSC_RTC":          "Set the game clock",
-  "IMENU_DSC_CHEATS":       "Codes on/off",
+  "IMENU_DSC_CHEATS":       "Enable or disable codes",
   "IMENU_DSC_SLEEP":        "Wake: L+R+SELECT",
   "IMENU_PLAYTIME":         "Played %uh%02um",
   "IMENU_SLEEP_MSG":        "Hold L+R+SELECT to wake up",
   "IMENU_TXT_NONE":         "No .txt with the ROM name (or in its folder)",      # igm-alertmsg
-  "IMENU_TXT_NOTUTF8":      "Not UTF-8, convert it first",    # igm-alertmsg
+  "IMENU_TXT_NOTUTF8":      "The file is not UTF-8; convert it first",    # igm-alertmsg
 
   "IMENU_GOBACK":           "Go back",
   "IMENU_UPDAT_RTC":        "Update RTC clock",
@@ -477,7 +477,7 @@ en_menu_strings = [
   "IMENU_SS_LOADING":       "Loading...",
 
   "IMENU_MSG_SAVEC":        "Save completed",            # igm-alertmsg
-  "IMENU_MSG_SAVEERR":      "A save error occured!",     # igm-alertmsg
+  "IMENU_MSG_SAVEERR":      "A save error occurred!",     # igm-alertmsg
   "IMENU_MSG_RTCWR":        "RTC data was updated",      # igm-alertmsg
 
   "IMENU_QLD_OK":           "Savestate loaded!",         # igm-alertmsg
